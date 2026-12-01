@@ -12,5 +12,8 @@ SwipeDirectionType = Literal["left", "right", "up", "down"]
 # XPathElement.scroll remaps only these two onto Direction.FORWARD/BACKWARD.
 XpathScrollDirectionType = Literal["forward", "backward"]
 
+# Valid values for Device.set_orientation.
+OrientationType = Literal["natural", "left", "right", "upsidedown"]
+
 # Image formats for capture tools (also valid as PIL save format and data URL subtype).
 ImageFormatType = Literal["jpeg", "png"]

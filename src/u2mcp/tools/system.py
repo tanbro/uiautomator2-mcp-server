@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-from typing import Literal
-
 from anyio import to_thread
 
 from ..mcp import mcp
+from ..typing import OrientationType
 from .device import use_device
 
 __all__ = (
@@ -17,12 +16,12 @@ __all__ = (
 
 
 @mcp.tool("set_orientation", tags={"system", "system:orientation"})
-async def set_orientation(serial: str, orientation: Literal["natural", "left", "right", "upsidedown"]):
+async def set_orientation(serial: str, orientation: OrientationType):
     """Set device screen orientation.
 
     Args:
         serial (str): Android device serial number.
-        orientation (Literal["natural", "left", "right", "upsidedown"]): Target orientation.
+        orientation (OrientationType): Target orientation.
     """
     async with use_device(serial) as device:
         await to_thread.run_sync(device.set_orientation, orientation)
