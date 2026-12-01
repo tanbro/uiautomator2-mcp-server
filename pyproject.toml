@@ -1,45 +1,45 @@
 [project]
-authors = [{name = "tanbro", email = "tanbro@163.com"}]
+authors = [{ name = "tanbro", email = "tanbro@163.com" }]
 classifiers = [
-  # How mature is this project? Common values are
-  #   3 - Alpha
-  #   4 - Beta
-  #   5 - Production/Stable
-  "Development Status :: 4 - Beta", # Specify the Python versions you support here.
-  "Programming Language :: Python :: 3",
-  "Programming Language :: Python :: 3.11",
-  "Programming Language :: Python :: 3.12",
-  "Programming Language :: Python :: 3.13",
-  "Programming Language :: Python :: 3.14",
-  "Programming Language :: Python :: 3.15",
+    # How mature is this project? Common values are
+    #   3 - Alpha
+    #   4 - Beta
+    #   5 - Production/Stable
+    "Development Status :: 4 - Beta",         # Specify the Python versions you support here.
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
 ]
 dependencies = [
-  "fastmcp>=4.1.2,<5.0",
-  "cyclopts[yaml]", # included in fastmcp
-  "platformdirs>=4.0",
-  "uiautomator2>=3.5,<4.0",
-  # Declared directly: only reachable via uiautomator2, which places no bound on it.
-  "Pillow>=13.0,<14",
-  "certifi>=2026.10.19",
-  "typing_extensions>=4.12; python_version < '3.12'",
+    "fastmcp>=4.1.2,<5.0",
+    "cyclopts[yaml]",         # included in fastmcp
+    "platformdirs>=4.0",
+    "uiautomator2>=3.5,<4.0",
+    # Declared directly: only reachable via uiautomator2, which places no bound on it.
+    "Pillow>=13.0,<14",
+    "certifi>=2026.10.19",
+    "typing_extensions>=4.12; python_version < '3.12'",
 ]
 description = "uiautomator2 mcp server"
 dynamic = ["version"]
 keywords = [
-  "uiautomator2",
-  "mcp",
-  "mcp-server",
-  "fastmcp",
-  "adb",
-  "android",
-  "adbutils",
-  "automation",
-  "testing",
-  "bot",
-  "ai",
-  "artificial-intelligence",
-  "rpa",
-  "test",
+    "uiautomator2",
+    "mcp",
+    "mcp-server",
+    "fastmcp",
+    "adb",
+    "android",
+    "adbutils",
+    "automation",
+    "testing",
+    "bot",
+    "ai",
+    "artificial-intelligence",
+    "rpa",
+    "test",
 ]
 license = "Apache-2.0"
 name = "uiautomator2-mcp-server"
@@ -67,11 +67,21 @@ repository = "https://github.com/tanbro/uiautomator2-mcp-server.git"
 
 [dependency-groups]
 dev = [
-    {include-group = "typing"},
-    {include-group = "test"},
+    { include-group = "typing" },
+    { include-group = "test" },
     "pytest-mock>=3.15.1",
 ]
 nuitka = ["nuitka", "importlib-metadata"]
 pyinstaller = ["PyInstaller"]
 test = ["pytest", "pytest-asyncio", "pytest-cov", "pytest-mock"]
-typing = ["mypy", "types-lxml", "types-retry"]
+typing = [
+    "mypy",
+    "types-lxml",
+    "types-PySocks",
+    "types-PyYAML",
+    "types-Pygments",
+    "types-jsonschema",
+    "types-pywin32;sys_platform=='win32'",
+    "types-retry",
+    "types-simplejson",
+]
