@@ -4,6 +4,9 @@
 
 > 📅 2026-12-01
 
+- 🆕 New:
+  - **`uiautomator2-mcp` skill** (`skills/uiautomator2-mcp/`): a distributable agent skill teaching AI agents how to drive the server correctly — the connect → look → act → verify loop, XPath-first element location, wait/verify discipline, scenario recipes, and a five-layer troubleshooting tree that localizes failures (cable, phone settings, ADB, agent, tool) without duplicating general Android/ADB knowledge
+
 - 🐛 Fixed:
   - The first `v0.4.1` tag built no GitHub Release, because the manylinux image's own CPython is static-only (no `libpython.so`) and PyInstaller refuses it. The Linux build now uses a uv-managed interpreter, so the pre-built executables and the `SHA256SUMS` manifest land with 0.4.2
 
