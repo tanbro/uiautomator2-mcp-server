@@ -96,13 +96,13 @@ async def test_disconnect(mock_u2_device, mocker: MockerFixture) -> None:
     """disconnect removes a connected entry; unknown serial raises ToolError."""
     from anyio import Lock
 
-    from u2mcp.tools import device as device_mod
+    from u2mcp import devmgr
 
-    device_mod._devices["emulator-5554"] = device_mod.DeviceEntry(lock=Lock(), device=mock_u2_device)
+    devmgr._devices["emulator-5554"] = devmgr.DeviceEntry(lock=Lock(), device=mock_u2_device)
     result = await disconnect("emulator-5554")
     # Just ensure no exception raised
     assert result is None or isinstance(result, str)
-    assert "emulator-5554" not in device_mod._devices
+    assert "emulator-5554" not in devmgr._devices
 
     with pytest.raises(ToolError, match="not connected"):
         await disconnect("emulator-5554")
@@ -425,7 +425,7 @@ async def test_connect_stale_entry_removed_and_error_raised() -> None:
     import uiautomator2 as u2
     from anyio import Lock
 
-    from u2mcp.tools import device as device_mod
+    from u2mcp import devmgr
     from u2mcp.tools.device import connect
 
     class DeadDevice(u2.Device):
@@ -439,9 +439,9 @@ async def test_connect_stale_entry_removed_and_error_raised() -> None:
             raise u2.ConnectError("device is dead")
 
     dead = DeadDevice()
-    device_mod._devices["stale-serial"] = device_mod.DeviceEntry(lock=Lock(), device=dead)
+    devmgr._devices["stale-serial"] = devmgr.DeviceEntry(lock=Lock(), device=dead)
 
     with pytest.raises(u2.ConnectError):
         await connect("stale-serial")
 
-    assert "stale-serial" not in device_mod._devices
+    assert "stale-serial" not in devmgr._devices

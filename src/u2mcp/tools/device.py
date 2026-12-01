@@ -2,21 +2,19 @@ from __future__ import annotations
 
 import argparse
 from base64 import b64encode
-from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager, closing
-from dataclasses import dataclass
+from contextlib import closing
 from io import BytesIO
 from pathlib import Path
 from typing import Any
 
-import uiautomator2 as u2
-from adbutils import AdbError, adb
-from anyio import Lock, to_thread
+from adbutils import adb
+from anyio import to_thread
 from fastmcp.exceptions import ToolError
 from lxml import etree
 from PIL.Image import Image
 
-from ..mcp import get_xpath_timeout, mcp
+from ..devmgr import clear_devices, pop_device, use_device
+from ..mcp import mcp
 from ..typing import ImageFormatType
 
 __all__ = (
@@ -38,57 +36,6 @@ __all__ = (
     "shell_command",
     "window_size",
 )
-
-
-@dataclass
-class DeviceEntry:
-    lock: Lock
-    device: u2.Device
-    counter: int = 0
-
-
-_devices: dict[str, DeviceEntry] = {}
-_devices_lock = Lock()
-
-
-@asynccontextmanager
-async def use_device(serial: str) -> AsyncGenerator[u2.Device]:
-    connect_failed = False
-
-    def _try_connect():
-        device = u2.connect(serial)
-        # Fire a RPC call to make sure the device is ready
-        _ = device.info
-        return device
-
-    async with _devices_lock:
-        # Only try-connect when create a new device entry
-        if (entry := _devices.get(serial)) is None:
-            try:
-                device = await to_thread.run_sync(_try_connect)
-            except (u2.DeviceError, AdbError) as e:
-                raise ToolError(
-                    f"Failed to connect to device {serial!r}: {e}. "
-                    "Check the serial with the device_list tool, verify USB debugging is enabled and the device is authorized, then retry."
-                ) from e
-            entry = DeviceEntry(lock=Lock(), device=device)
-            _devices[serial] = entry
-        entry.counter += 1
-
-    try:
-        async with entry.lock:
-            entry.device.settings["wait_timeout"] = get_xpath_timeout()
-            yield entry.device
-    except (u2.DeviceError, AdbError):
-        connect_failed = True
-        raise
-    finally:
-        async with _devices_lock:
-            entry.counter -= 1
-            if entry.counter < 0:
-                raise RuntimeError(f"Device {serial!r} reference counter is negative ({entry.counter})")
-            if entry.counter == 0 and connect_failed and _devices.get(serial) is entry:
-                del _devices[serial]
 
 
 def ensure_image(im: Image | None) -> Image:
@@ -217,16 +164,16 @@ async def disconnect(serial: str):
     Args:
         serial (str): Android device serialno
     """
-    async with _devices_lock:
-        if _devices.pop(serial, None) is None:
-            raise ToolError(f"Device {serial!r} is not connected")
+    try:
+        await pop_device(serial)
+    except KeyError:
+        raise ToolError(f"Device {serial!r} is not in connected devices list")
 
 
 @mcp.tool("disconnect_all", tags={"device", "device:manage"})
 async def disconnect_all():
     """Disconnect from all Android devices"""
-    async with _devices_lock:
-        _devices.clear()
+    await clear_devices()
 
 
 @mcp.tool("window_size", tags={"device", "device:info"})

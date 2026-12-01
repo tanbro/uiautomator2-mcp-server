@@ -4,8 +4,8 @@ from typing import Any
 
 from anyio import to_thread
 
+from ..devmgr import use_device
 from ..mcp import mcp
-from .device import use_device
 
 __all__ = (
     "app_auto_grant_permissions",

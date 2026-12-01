@@ -161,17 +161,17 @@ def mock_device_dependencies(
     ensuring clean state.
     """
     # Import here to access the module-level _devices dict
-    from u2mcp.tools import device
+    from u2mcp import devmgr
 
     # Clear device cache before each test
-    device._devices.clear()
+    devmgr._devices.clear()
 
-    monkeypatch.setattr(device, "u2", mock_u2_module)
-    monkeypatch.setattr(device, "adb", mock_adb)
+    monkeypatch.setattr(devmgr, "u2", mock_u2_module)
+    monkeypatch.setattr(devmgr, "adb", mock_adb)
     yield
 
     # Clear device cache after each test
-    device._devices.clear()
+    devmgr._devices.clear()
 
 
 @pytest.fixture

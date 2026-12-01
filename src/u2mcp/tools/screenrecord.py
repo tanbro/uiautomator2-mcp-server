@@ -4,8 +4,8 @@ from anyio import to_thread
 from anyio.abc import TaskStatus
 
 from ..background import get_background_task_group
+from ..devmgr import use_device
 from ..mcp import mcp
-from .device import use_device
 
 __all__ = ("screen_record", "screen_record_start", "screen_record_stop")
 

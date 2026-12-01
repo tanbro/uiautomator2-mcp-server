@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from anyio import to_thread
 
+from ..devmgr import use_device
 from ..mcp import mcp
-from .device import use_device
 
 __all__ = (
     "click",
