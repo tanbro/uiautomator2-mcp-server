@@ -1,5 +1,16 @@
 # CHANGELOG
 
+## 0.4.2
+
+> 📅 2026-12-01
+
+- 🐛 Fixed:
+  - The first `v0.4.1` tag built no GitHub Release, because the manylinux image's own CPython is static-only (no `libpython.so`) and PyInstaller refuses it. The Linux build now uses a uv-managed interpreter, so the pre-built executables and the `SHA256SUMS` manifest land with 0.4.2
+
+- ⚙️ Changed:
+  - The workflows are split by trigger: `release.yml` fires on tag pushes only (no `paths` filter, so a release tag can never be silently skipped), while `ci.yml` keeps `paths` filtering for branch/PR pushes so doc-only changes do not run the test suite. The pre-commit and test jobs live once in the reusable `quality-gates.yml` and are called by both, so the gates cannot drift apart
+  - `server.json` version catches up to the release (it had lagged at 0.3.3), and `astral-sh/setup-uv` is bumped to v10.4.0 across the workflows
+
 ## 0.4.1
 
 > 📅 2026-10-25

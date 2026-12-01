@@ -1,0 +1,72 @@
+name: Quality Gates
+
+# Reusable quality gate: pre-commit hooks plus the test matrix. Called by
+# ci.yml (branch/PR pushes) and release.yml (tag pushes), so the gates
+# are defined once and cannot drift between the two pipelines.
+on:
+  workflow_call:
+    secrets:
+      CODECOV_TOKEN:
+        description: "Codecov upload token; coverage upload is skipped when unset"
+        required: false
+
+jobs:
+  pre-commit:
+    runs-on: ubuntu-latest
+    env:
+      LUALS_VERSION: 3.19.1
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.0
+        with:
+          enable-cache: true
+
+      - name: Cache pre-commit environments
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/pre-commit
+          key: pre-commit-${{ hashFiles('.pre-commit-config.yaml') }}
+
+      - name: Run pre-commit on all files
+        run: |
+          # mypy runs from .mypy.ini with `packages = u2mcp`, so the project and
+          # its dependencies must be importable here; that is why this step also
+          # syncs rather than only running pre-commit (the step used to be named
+          # "Sync project environment (for mypy)"). Verify by running the job
+          # before removing it.
+          uv sync --frozen --all-extras
+          uvx pre-commit run --all-files
+
+  test:
+    name: Test (${{ matrix.os }}, Python ${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    needs: [pre-commit]
+    strategy:
+      fail-fast: true
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.11", "3.13", "3.15"]
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.0
+        with:
+          python-version: ${{ matrix.python-version }}
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+
+      - name: Run tests
+        run: uv run --frozen --group test pytest --cov=src/u2mcp --cov-branch --cov-report=term-missing --cov-report=xml
+
+      - name: Upload coverage to Codecov
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.11'
+        uses: codecov/codecov-action@v7
+        with:
+          fail_ci_if_error: false
+          token: ${{ secrets.CODECOV_TOKEN }}
+          slug: tanbro/uiautomator2-mcp-server
