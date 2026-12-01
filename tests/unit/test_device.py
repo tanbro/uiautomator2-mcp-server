@@ -104,7 +104,7 @@ async def test_disconnect(mock_u2_device, mocker: MockerFixture) -> None:
     assert result is None or isinstance(result, str)
     assert "emulator-5554" not in devmgr._devices
 
-    with pytest.raises(ToolError, match="not connected"):
+    with pytest.raises(ToolError, match="Device 'emulator-5554' is not in connected devices list"):
         await disconnect("emulator-5554")
 
 
