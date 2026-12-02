@@ -1,9 +1,6 @@
 from __future__ import annotations
 
 import argparse
-from base64 import b64encode
-from contextlib import closing
-from io import BytesIO
 from pathlib import Path
 from typing import Any
 
@@ -11,9 +8,9 @@ from adbutils import adb
 from anyio import to_thread
 from fastmcp.exceptions import ToolError
 from lxml import etree
-from PIL.Image import Image
 
 from ..devmgr import clear_devices, pop_device, use_device
+from ..image import encode_image, raise_if_not_pil_image, save_image
 from ..mcp import mcp
 from ..typing import ImageFormatType
 
@@ -24,47 +21,16 @@ __all__ = (
     "disconnect",
     "disconnect_all",
     "dump_hierarchy",
-    "encode_image",
-    "ensure_image",
     "filter_hierarchy_xml",
     "info",
     "init",
+    "purge",
     "save_dump_hierarchy",
-    "save_image",
     "save_screenshot",
     "screenshot",
     "shell_command",
     "window_size",
 )
-
-
-def ensure_image(im: Image | None) -> Image:
-    """Validate that a screenshot call returned an image, or raise TypeError."""
-    if not isinstance(im, Image):
-        raise TypeError("Invalid image")
-    return im
-
-
-def encode_image(im: Image, format: str) -> tuple[str, int, int]:
-    """Encode a PIL image as a base64 data URL, returning (data_url, height, width)."""
-    with closing(im):
-        with BytesIO() as fp:
-            im.save(fp, format)
-            im_data = fp.getvalue()
-        return (
-            f"data:image/{format};base64," + b64encode(im_data).decode(),
-            im.height,
-            im.width,
-        )
-
-
-def save_image(im: Image, file: str) -> str:
-    """Save a PIL image to file, creating parent directories. Returns the absolute path."""
-    file_path = Path(file)
-    file_path.parent.mkdir(parents=True, exist_ok=True)
-    with closing(im):
-        im.save(file_path)
-    return file_path.resolve().as_posix()
 
 
 def filter_hierarchy_xml(xml_str: str, xpath: str) -> str:
@@ -102,8 +68,10 @@ async def init(serial: str = ""):
 async def purge(serial: str = ""):
     """Purge all resources (minicap, minitouch, uiautomator ...) from device.
 
-    Important:
-        This tool must be run on the Android device before running operation actions.
+    Danger:
+        Once purged, all resources installed by the ``init`` tool (including minicap, minitouch, uiautomator and related binaries) will be completely removed from the device.
+        After purging, tools that depend on these resources (such as screenshot, dump_hierarchy, etc.) may no longer work until ``init`` is run again.
+        This operation cannot be undone, so make sure you really want to remove these resources before calling this tool.
 
     Args:
         serial (str): Android device serialno to purge. If empty string, all devices will be purged.
@@ -211,9 +179,12 @@ async def screenshot(serial: str, format: ImageFormatType = "jpeg", display_id: 
     """
     display_id = int(display_id)
     async with use_device(serial) as device:
-        im = await to_thread.run_sync(lambda: device.screenshot(display_id=display_id if display_id >= 0 else None))
 
-    data_url, height, width = encode_image(ensure_image(im), format)
+        def _run():
+            im = device.screenshot(display_id=display_id) if display_id >= 0 else device.screenshot()
+            return encode_image(raise_if_not_pil_image(im), format)
+
+    data_url, height, width = await to_thread.run_sync(_run)
     return {"image": data_url, "height": height, "width": width}
 
 
@@ -233,9 +204,12 @@ async def save_screenshot(serial: str, file: str, display_id: int = -1) -> str:
     display_id = int(display_id)
 
     async with use_device(serial) as device:
-        im = await to_thread.run_sync(lambda: device.screenshot(display_id=display_id if display_id >= 0 else None))
 
-    return save_image(ensure_image(im), file)
+        def _run():
+            im = device.screenshot(display_id=display_id) if display_id >= 0 else device.screenshot()
+            return save_image(raise_if_not_pil_image(im), file)
+
+    return await to_thread.run_sync(_run)
 
 
 @mcp.tool("dump_hierarchy", tags={"device", "device:capture"})
@@ -262,13 +236,16 @@ async def dump_hierarchy(
             If xpath is provided, returns matching elements separated by "===".
     """
     async with use_device(serial) as device:
-        xml_str = await to_thread.run_sync(
-            lambda: device.dump_hierarchy(compressed=compressed, pretty=pretty, max_depth=max_depth if max_depth > 0 else None)
-        )
 
-    if not xpath:
-        return xml_str
-    return filter_hierarchy_xml(xml_str, xpath)
+        def _run():
+            xml_str = device.dump_hierarchy(
+                compressed=compressed, pretty=pretty, max_depth=max_depth if max_depth > 0 else None
+            )
+            if not xpath:
+                return xml_str
+            return filter_hierarchy_xml(xml_str, xpath)
+
+        return await to_thread.run_sync(_run)
 
 
 @mcp.tool("save_dump_hierarchy", tags={"device", "device:capture"})
@@ -296,21 +273,22 @@ async def save_dump_hierarchy(
         str: absolute path to the saved file.
     """
     async with use_device(serial) as device:
-        xml_str = await to_thread.run_sync(
-            lambda: device.dump_hierarchy(compressed=compressed, pretty=pretty, max_depth=max_depth if max_depth > 0 else None)
-        )
 
-    if xpath:
-        xml_str = filter_hierarchy_xml(xml_str, xpath)
+        def _run():
+            xml_str = device.dump_hierarchy(
+                compressed=compressed, pretty=pretty, max_depth=max_depth if max_depth > 0 else None
+            )
+            if xpath:
+                xml_str = filter_hierarchy_xml(xml_str, xpath)
+            # Convert path to Path object and resolve
+            file_path = Path(file)
+            # Create parent directory if it doesn't exist
+            file_path.parent.mkdir(parents=True, exist_ok=True)
+            # Save the xml
+            file_path.write_text(xml_str, encoding="utf-8")
+            return file_path.resolve().as_posix()
 
-    # Convert path to Path object and resolve
-    file_path = Path(file)
-    # Create parent directory if it doesn't exist
-    file_path.parent.mkdir(parents=True, exist_ok=True)
-    # Save the xml
-    file_path.write_text(xml_str, encoding="utf-8")
-
-    return file_path.resolve().as_posix()
+    return await to_thread.run_sync(_run)
 
 
 @mcp.tool("info", tags={"device", "device:info"})

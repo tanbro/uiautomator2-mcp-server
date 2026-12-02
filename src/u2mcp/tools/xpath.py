@@ -2,9 +2,10 @@ from __future__ import annotations
 
 from anyio import to_thread
 
+from ..devmgr import use_device
+from ..image import encode_image, save_image
 from ..mcp import mcp
 from ..typing import ImageFormatType, SwipeDirectionType, XpathScrollDirectionType
-from .device import encode_image, ensure_image, save_image, use_device
 
 __all__ = (
     "xpath_click",
@@ -111,9 +112,12 @@ async def xpath_screenshot(serial: str, xpath: str, format: ImageFormatType = "j
         tuple[str, int, int]: Base64 encoded image data URL, image height, image width.
     """
     async with use_device(serial) as device:
-        im = await to_thread.run_sync(lambda: device.xpath(xpath).screenshot())
 
-    return encode_image(ensure_image(im), format)
+        def _run():
+            im = device.xpath(xpath).screenshot()
+            return encode_image(im, format)
+
+        return await to_thread.run_sync(_run)
 
 
 @mcp.tool("xpath_save_screenshot", tags={"xpath", "xpath:capture"})
@@ -129,9 +133,12 @@ async def xpath_save_screenshot(serial: str, xpath: str, file: str) -> str:
         str: Absolute path to the saved screenshot file.
     """
     async with use_device(serial) as device:
-        im = await to_thread.run_sync(lambda: device.xpath(xpath).screenshot())
 
-    return save_image(ensure_image(im), file)
+        def _run():
+            im = device.xpath(xpath).screenshot()
+            return save_image(im, file)
+
+    return await to_thread.run_sync(_run)
 
 
 @mcp.tool("xpath_get_text", tags={"xpath", "xpath:query"})
