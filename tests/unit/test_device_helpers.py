@@ -1,6 +1,6 @@
 """
-Unit tests for pure helpers in u2mcp.tools.device:
-ensure_image, encode_image, save_image, filter_hierarchy_xml.
+Unit tests for pure image helpers in u2mcp.image and
+filter_hierarchy_xml in u2mcp.tools.device.
 """
 
 from __future__ import annotations
@@ -13,12 +13,8 @@ import pytest
 from lxml import etree
 from PIL import Image as PILImage
 
-from u2mcp.tools.device import (
-    encode_image,
-    ensure_image,
-    filter_hierarchy_xml,
-    save_image,
-)
+from u2mcp.image import encode_image, raise_if_not_pil_image, save_image
+from u2mcp.tools.device import filter_hierarchy_xml
 
 
 def _make_image(width: int = 4, height: int = 3, format: str = "PNG") -> PILImage.Image:
@@ -27,14 +23,14 @@ def _make_image(width: int = 4, height: int = 3, format: str = "PNG") -> PILImag
 
 
 @pytest.mark.unit
-class TestEnsureImage:
+class TestRaiseIfNotPilImage:
     def test_returns_same_object_for_valid_image(self) -> None:
         im = _make_image()
-        assert ensure_image(im) is im
+        assert raise_if_not_pil_image(im) is im
 
     def test_raises_on_none(self) -> None:
-        with pytest.raises(TypeError, match="Invalid image"):
-            ensure_image(None)
+        with pytest.raises(TypeError, match="is not PIL Image object"):
+            raise_if_not_pil_image(None)
 
 
 @pytest.mark.unit
