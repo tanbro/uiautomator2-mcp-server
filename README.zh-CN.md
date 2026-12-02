@@ -582,12 +582,12 @@ u2mcp tags
 
 所有常用选项都支持短标志以方便使用：
 - `-l` / `--log-level` - 设置日志级别
-- `-i` / `--include-tags` - 按标签包含工具
-- `-e` / `--exclude-tags` - 按标签排除工具
+- `-i` / `--include-tools` - 按名称包含工具（可重复）
+- `-e` / `--exclude-tools` - 按名称排除工具（可重复）
 - `-H` / `--host` - 设置主机地址（HTTP 模式）
 - `-p` / `--port` - 设置端口号（HTTP 模式）
 - `-t` / `--token` - 设置认证令牌（HTTP 模式）
-- `-n` / `--no-auth` - 禁用认证（HTTP 模式）
+- `--no-auth` - 禁用认证（HTTP 模式）
 
 **过滤选项：**
 
@@ -730,184 +730,29 @@ curl -X POST http://localhost:8000/mcp \
 
 ## MCP 客户端配置
 
-此 MCP 服务器可与任何兼容 MCP 的客户端一起使用。以下是热门客户端的配置说明。
+所有兼容 MCP 的客户端连接本服务器的方式都一样——要么给一个**命令**（stdio），要么给一个 **URL**（HTTP）。完整说明和各客户端的填写位置列表请参阅 [docs/mcp-clients.md](docs/mcp-clients.md)。
 
-### Claude Desktop
-
-将以下内容添加到你的 Claude Desktop 配置文件：
-
-**macOS**: `~/Library/Application Support/Claude/claude_desktop_config.json`
-**Windows**: `%APPDATA%\Claude\claude_desktop_config.json`
-
-```json
-{
-  "mcpServers": {
-    "android": {
-      "command": "uvx",
-      "args": ["uiautomator2-mcp-server", "stdio"]
-    }
-  }
-}
-```
-
-如果你全局安装了该包，也可以使用：
-
-```json
-{
-  "mcpServers": {
-    "android": {
-      "command": "u2mcp",
-      "args": ["stdio"]
-    }
-  }
-}
-```
-
-### Cursor
-
-Cursor 是一个具有原生 MCP 支持的 AI 代码编辑器。
-
-1. 打开 Cursor 设置（Cmd/Ctrl + ,）
-2. 导航到 **MCP Servers**
-3. 添加新服务器：
-
-```json
-{
-  "mcpServers": {
-    "android": {
-      "command": "u2mcp",
-      "args": ["stdio"]
-    }
-  }
-}
-```
-
-### Cherry Studio
-
-[Cherry Studio](https://cherry-ai.com/) 是一个具有完整 MCP 支持的跨平台 AI 桌面客户端。非常适合 Android 设备自动化任务。
-
-1. 下载并安装 [Cherry Studio](https://github.com/CherryHQ/cherry-studio)
-2. 打开设置并导航到 **MCP Servers**
-3. 点击 **Add Server** 并配置：
-
-**选项 A: 使用 uvx（推荐）**
-```
-Command: uvx
-Arguments: uiautomator2-mcp-server stdio
-```
-
-**选项 B: 使用已安装的 u2mcp 命令**
-```
-Command: u2mcp
-Arguments: stdio
-```
-
-**选项 C: HTTP 模式**
-首先启动服务器：
-```bash
-u2mcp http --host 0.0.0.0 --port 8000 --no-auth
-```
-
-然后在 Cherry Studio 中，选择 HTTP 模式并输入：
-```
-URL: http://localhost:8000/mcp
-```
-
-有关 Cherry Studio 中 MCP 配置的详细信息，请参阅[官方文档](https://docs.cherry-ai.com/docs/en-us/advanced-basic/mcp/config)。
-
-### ChatMCP
-
-[ChatMCP](https://github.com/daodao97/chatmcp) 是一个实现 MCP 协议的开源 AI 聊天客户端。支持多个 LLM 提供商（OpenAI、Claude、Ollama）。
-
-1. 下载并安装 [ChatMCP](https://github.com/daodao97/chatmcp)
-2. 打开设置并导航到 **MCP Servers**
-3. 添加新服务器：
-
-**使用 uvx（推荐）**
-```
-Command: uvx
-Arguments: uiautomator2-mcp-server stdio
-```
-
-**使用已安装的 u2mcp 命令**
-```
-Command: u2mcp
-Arguments: stdio
-```
-
-**HTTP 模式**
-首先启动服务器：
-```bash
-u2mcp http --host 0.0.0.0 --port 8000 --no-auth
-```
-
-然后在 ChatMCP 中，选择 HTTP 模式并输入：
-```
-URL: http://localhost:8000/mcp
-```
-
-### Cline
-
-Cline 是一个支持 MCP 的 AI 编码助手扩展。
-
-1. 在 IDE 中打开 Cline 设置
-2. 导航到 **MCP Servers** 部分
-3. 添加服务器配置：
-
-```json
-{
-  "android": {
-    "command": "u2mcp",
-      "args": ["stdio"]
-  }
-}
-```
-
-### Continue
-
-Continue 是 VS Code 和 JetBrains 的 AI 结对程序员扩展。
-
-1. 安装 [Continue 扩展](https://marketplace.visualstudio.com/items?itemName=Continue.continue)
-2. 打开 Continue 设置
-3. 添加到你的 MCP 服务器配置：
-
-```json
-{
-  "mcpServers": {
-    "android": {
-      "command": "u2mcp",
-      "args": ["stdio"]
-    }
-  }
-}
-```
-
-### HTTP 模式配置
-
-对于支持 HTTP 连接的客户端（或用于远程访问），首先启动服务器：
+**stdio** — 在客户端要求填写服务器命令的地方，填：
 
 ```bash
-u2mcp http -H 0.0.0.0 -p 8000 --no-auth
+uvx uiautomator2-mcp-server stdio
 ```
 
-然后配置你的客户端连接到 `http://localhost:8000/mcp`。
+**HTTP** — 先启动服务器，然后在客户端填 URL：
 
-**注意：** 查看客户端的文档以了解 HTTP MCP 服务器配置，因为设置因客户端而异。
+```bash
+uvx uiautomator2-mcp-server http -H 0.0.0.0 -p 8000
+```
 
-### 其他 MCP 客户端
+```text
+http://localhost:8000/mcp
+```
 
-服务器遵循 [Model Context Protocol](https://modelcontextprotocol.io/) 规范，可与任何兼容 MCP 的客户端一起使用，包括：
-
-- **Windsurf** - 具有 MCP 支持的开发环境
-- **Zed** - 具有 MCP 功能的代码编辑器
-- **LibreChat** - 支持 MCP 的聊天界面
-- **Chainlit** - 用于构建 AI 应用程序的平台
-
-有关特定配置详细信息，请参阅你客户端的文档。
+已验证可用的客户端包括 Claude Desktop、Codex、Antigravity、Trae、OpenClaw、Hermes Agent、DeepSeek Harness、WorkBuddy、Claude Code、Codex CLI、Gemini CLI——各客户端在哪里填命令或 URL，请参见 [docs/mcp-clients.md](docs/mcp-clients.md)。支持 skills 的 agent 配合自带的 [uiautomator2-mcp skill](skills/uiautomator2-mcp/SKILL.md) 效果更好，参见 [docs/mcp-clients.md](docs/mcp-clients.md#可选安装配套-agent-skill)。
 
 ## AI 驱动的 UI 测试
 
-> **前置条件：** 要使用 AI 驱动的 UI 测试，你必须先配置 MCP 客户端（如 Claude Desktop、Cursor 或 Cherry Studio）来连接到此服务器。设置说明请参阅上方的 [MCP 客户端配置](#mcp-客户端配置) 部分。
+> **前置条件：** 要使用 AI 驱动的 UI 测试，你必须先配置一个 MCP 客户端来连接到此服务器。设置说明请参阅 [MCP 客户端配置](#mcp-客户端配置) 部分和 [docs/mcp-clients.md](docs/mcp-clients.md)。
 
 本项目包含一个使用 `skills/` 系统的 AI 驱动 UI 测试框架。`android-ui-test` 技能具有双重用途：
 

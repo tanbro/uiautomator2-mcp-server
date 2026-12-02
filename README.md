@@ -518,12 +518,12 @@ u2mcp tags
 
 All common options support short flags for convenience:
 - `-l` / `--log-level` - Set log level
-- `-i` / `--include-tags` - Include tools by tags
-- `-e` / `--exclude-tags` - Exclude tools by tags
+- `-i` / `--include-tools` - Include tools by name (repeatable)
+- `-e` / `--exclude-tools` - Exclude tools by name (repeatable)
 - `-H` / `--host` - Set host address (HTTP mode)
 - `-p` / `--port` - Set port number (HTTP mode)
 - `-t` / `--token` - Set authentication token (HTTP mode)
-- `-n` / `--no-auth` - Disable authentication (HTTP mode)
+- `--no-auth` - Disable authentication (HTTP mode)
 
 **Filtering Options:**
 
@@ -666,184 +666,29 @@ curl -X POST http://localhost:8000/mcp \
 
 ## MCP Client Configuration
 
-This MCP server can be used with any MCP-compatible client. Below are configuration instructions for popular clients.
+Every MCP-compatible client connects to this server in one of the same two ways — a **command** (stdio) or a **URL** (HTTP). For full instructions and a per-client pointer list, see [docs/mcp-clients.md](docs/mcp-clients.md).
 
-### Claude Desktop
-
-Add to your Claude Desktop config file:
-
-**macOS**: `~/Library/Application Support/Claude/claude_desktop_config.json`
-**Windows**: `%APPDATA%\Claude\claude_desktop_config.json`
-
-```json
-{
-  "mcpServers": {
-    "android": {
-      "command": "uvx",
-      "args": ["uiautomator2-mcp-server", "stdio"]
-    }
-  }
-}
-```
-
-If you installed the package globally, you can also use:
-
-```json
-{
-  "mcpServers": {
-    "android": {
-      "command": "u2mcp",
-      "args": ["stdio"]
-    }
-  }
-}
-```
-
-### Cursor
-
-Cursor is an AI-powered code editor with native MCP support.
-
-1. Open Cursor Settings (Cmd/Ctrl + ,)
-2. Navigate to **MCP Servers**
-3. Add a new server:
-
-```json
-{
-  "mcpServers": {
-    "android": {
-      "command": "u2mcp",
-      "args": ["stdio"]
-    }
-  }
-}
-```
-
-### Cherry Studio
-
-[Cherry Studio](https://cherry-ai.com/) is a cross-platform AI desktop client with full MCP support. Ideal for Android device automation tasks.
-
-1. Download and install [Cherry Studio](https://github.com/CherryHQ/cherry-studio)
-2. Open Settings and navigate to **MCP Servers**
-3. Click **Add Server** and configure:
-
-**Option A: Using uvx (recommended)**
-```
-Command: uvx
-Arguments: uiautomator2-mcp-server stdio
-```
-
-**Option B: Using installed u2mcp command**
-```
-Command: u2mcp
-Arguments: stdio
-```
-
-**Option C: HTTP Mode**
-First start the server:
-```bash
-u2mcp http --host 0.0.0.0 --port 8000 --no-auth
-```
-
-Then in Cherry Studio, select HTTP mode and enter:
-```
-URL: http://localhost:8000/mcp
-```
-
-For detailed MCP configuration in Cherry Studio, see the [official documentation](https://docs.cherry-ai.com/docs/en-us/advanced-basic/mcp/config).
-
-### ChatMCP
-
-[ChatMCP](https://github.com/daodao97/chatmcp) is an open-source AI chat client implementing the MCP protocol. Supports multiple LLM providers (OpenAI, Claude, Ollama).
-
-1. Download and install [ChatMCP](https://github.com/daodao97/chatmcp)
-2. Open Settings and navigate to **MCP Servers**
-3. Add a new server:
-
-**Using uvx (recommended)**
-```
-Command: uvx
-Arguments: uiautomator2-mcp-server stdio
-```
-
-**Using installed u2mcp command**
-```
-Command: u2mcp
-Arguments: stdio
-```
-
-**HTTP Mode**
-First start the server:
-```bash
-u2mcp http --host 0.0.0.0 --port 8000 --no-auth
-```
-
-Then in ChatMCP, select HTTP mode and enter:
-```
-URL: http://localhost:8000/mcp
-```
-
-### Cline
-
-Cline is an AI coding assistant extension that supports MCP.
-
-1. Open Cline settings in your IDE
-2. Navigate to **MCP Servers** section
-3. Add the server configuration:
-
-```json
-{
-  "android": {
-    "command": "u2mcp",
-      "args": ["stdio"]
-  }
-}
-```
-
-### Continue
-
-Continue is an AI pair programmer extension for VS Code and JetBrains.
-
-1. Install the [Continue extension](https://marketplace.visualstudio.com/items?itemName=Continue.continue)
-2. Open Continue settings
-3. Add to your MCP servers configuration:
-
-```json
-{
-  "mcpServers": {
-    "android": {
-      "command": "u2mcp",
-      "args": ["stdio"]
-    }
-  }
-}
-```
-
-### HTTP Mode Configuration
-
-For clients that support HTTP connections (or for remote access), start the server first:
+**stdio** — paste the command where your client asks for the server command:
 
 ```bash
-u2mcp http --host 0.0.0.0 --port 8000 --no-auth
+uvx uiautomator2-mcp-server stdio
 ```
 
-Then configure your client to connect to `http://localhost:8000/mcp`.
+**HTTP** — start the server, then give your client the URL:
 
-**Note:** Check your client's documentation for HTTP MCP server configuration, as the setup varies by client.
+```bash
+uvx uiautomator2-mcp-server http -H 0.0.0.0 -p 8000
+```
 
-### Other MCP Clients
+```text
+http://localhost:8000/mcp
+```
 
-The server follows the [Model Context Protocol](https://modelcontextprotocol.io/) specification and can be used with any MCP-compatible client, including:
-
-- **Windsurf** - Development environment with MCP support
-- **Zed** - Code editor with MCP capabilities
-- **LibreChat** - Chat interface supporting MCP
-- **Chainlit** - Platform for building AI applications
-
-Refer to your client's documentation for specific configuration details.
+Clients that have been verified to work include Claude Desktop, Codex, Antigravity, Trae, OpenClaw, Hermes Agent, DeepSeek Harness, WorkBuddy, Claude Code, Codex CLI, and Gemini CLI — see [docs/mcp-clients.md](docs/mcp-clients.md) for where each one asks for the command or URL. Agents that support skills work better with the companion [uiautomator2-mcp skill](skills/uiautomator2-mcp/SKILL.md) — see [docs/mcp-clients.md](docs/mcp-clients.md#optional-install-the-companion-agent-skill).
 
 ## AI-Driven UI Testing
 
-> **Prerequisite:** To use AI-driven UI testing, you must first configure an MCP client (such as Claude Desktop, Cursor, or Cherry Studio) to connect to this server. See the [MCP Client Configuration](#mcp-client-configuration) section above for setup instructions.
+> **Prerequisite:** To use AI-driven UI testing, you must first configure an MCP client to connect to this server. See the [MCP Client Configuration](#mcp-client-configuration) section above and [docs/mcp-clients.md](docs/mcp-clients.md) for setup instructions.
 
 This project includes an AI-driven UI testing framework using the `skills/` system. The `android-ui-test` skill serves a dual purpose:
 

@@ -338,7 +338,7 @@ u2mcp stdio
 u2mcp http -t MY_TOKEN
 
 # Run with disabled token verification (HTTP only)
-u2mcp http -n
+u2mcp http --no-auth
 
 # Enable JSON response format (HTTP only)
 u2mcp http --json-response
@@ -357,9 +357,9 @@ u2mcp doctor -v          # Run diagnostics with verbose output
 u2mcp doctor -c device   # Run only device-related checks
 
 # Tool filtering - repeatable flags or lists in the config file
-u2mcp stdio -i device:manage -i action:touch
-u2mcp stdio -e screen:mirror -e device:shell
-u2mcp stdio --include-tools click --exclude-tools shell_command
+u2mcp stdio --include-tags device:manage --include-tags action:touch
+u2mcp stdio --exclude-tags screen:mirror --exclude-tags device:shell
+u2mcp stdio -i click -e shell_command
 
 # Lint
 ruff check src/
@@ -376,14 +376,14 @@ mypy src/
 | Short | Long | Description |
 |-------|------|-------------|
 | `-l` | `--log-level` | Set log level |
-| `-i` | `--include-tags` | Include tools by tags (repeatable) |
-| `-e` | `--exclude-tags` | Exclude tools by tags (repeatable) |
-| (none) | `--include-tools` | Include tools by tool name (repeatable) |
-| (none) | `--exclude-tools` | Exclude tools by tool name (repeatable) |
+| (none) | `--include-tags` | Include tools by tags (repeatable) |
+| (none) | `--exclude-tags` | Exclude tools by tags (repeatable) |
+| `-i` | `--include-tools` | Include tools by tool name (repeatable) |
+| `-e` | `--exclude-tools` | Exclude tools by tool name (repeatable) |
 | `-H` | `--host` | Set host address (HTTP mode) |
 | `-p` | `--port` | Set port number (HTTP mode) |
 | `-t` | `--token` | Set authentication token (HTTP mode) |
-| `-n` | `--no-token` | Disable token verification (HTTP mode) |
+| (none) | `--no-auth` | Disable authentication (HTTP mode) |
 | `-v` | `--verbose` | Show detailed diagnostic output (doctor command) |
 | `-c` | `--category` | Only check specific categories (doctor command) |
 
