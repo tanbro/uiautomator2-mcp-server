@@ -48,6 +48,7 @@ def initial_mcp(console: Console, check_adb: bool = False, **kwargs):
         if not _check_adb(console):
             console.print("[yellow]Proceeding anyway. Use --no-check-adb to bypass this check.[/yellow]")
 
+    # DO NOT move the import expression out of the function
     from .mcp import make_mcp
 
     mcp = make_mcp(console=console, progress=progress, **kwargs)

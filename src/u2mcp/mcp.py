@@ -206,8 +206,8 @@ def make_mcp(
     if fix_empty_responses:
         mcp.add_middleware(EmptyResponseMiddleware())
 
-    # Register tools explicitly: importing the tool modules runs their
-    # @mcp.tool decorators against the global instance created above.
+    # Register tools explicitly: importing the tool modules runs their `@mcp.tool` decorators against the global instance created above.
+    # DO NOT move the import expression out of the function
     from .tools import register_tools
 
     register_tools()
