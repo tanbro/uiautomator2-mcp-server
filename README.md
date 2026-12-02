@@ -116,79 +116,23 @@ All other commands remain the same (just add the transport subcommand).
 
 ------
 
-> **💡 Tool Selection Recommendation:**
->
-> - **MCP Client Usage** (Claude Desktop, Cursor, etc.): **[uv][]** is recommended for direct package execution with `uvx`
-> - **Standalone/Debugging**: You can use **[uv][], [pip][], or [pipx][]**
->
-> For most use cases, installing **uv** is sufficient.
+> **💡 Which install route?** All routes give you the same server. Use the install script for a standalone binary; use `uvx` if you prefer running from PyPI without installing (most MCP clients also expect `uvx` to exist — see [MCP Client Configuration](#mcp-client-configuration)).
 
 ------
 
-### Installing Enhanced Python Package Managers
-
-The following are two optional enhanced package managers. You can choose to install one of them, or skip this step if you prefer.
-
-- Installing `uv` (Recommended | Optional)
-
-  Most MCP clients (like Claude Desktop) use `uvx` to run Python MCP servers. `uvx` is part of the [uv][] toolkit.
-
-  > **Why choose `uvx`?** `uvx` can run Python packages directly from PyPI without manual installation - just use `uvx package-name` and it handles the rest. This makes it perfect for MCP client configurations.
-
-  **macOS / Linux:**
-  ```bash
-  curl -LsSf https://astral.sh/uv/install.sh | sh
-  ```
-
-  **Windows (PowerShell):**
-  ```powershell
-  powershell -c "irm https://astral.sh/uv/install.ps1 | iex"
-  ```
-
-  Or use `winget`:
-  ```powershell
-  winget install --id=astral-sh.uv -e
-  ```
-
-  Verify installation:
-  ```bash
-  uv --version
-  uvx --version
-  ```
-
-- Installing `pipx` (Optional)
-
-  [pipx][] is another tool for installing and running Python CLI applications in isolated environments.
-
-  > **`pipx` vs `uvx`:** Like `uvx`, `pipx` can also run packages directly with `pipx run package-name`. However, `uvx` is generally faster and is more commonly used in the MCP ecosystem.
-
-  **macOS / Linux:**
-  ```bash
-  python3 -m pip install --user pipx
-  python3 -m pipx ensurepath
-  ```
-
-  **Windows:**
-  ```powershell
-  python -m pip install --user pipx
-  python -m pipx ensurepath
-  ```
-
 ## Installation
 
-- Install pre‑compiled binary (recommended)：
+- **Option 1 — pre-compiled binary (recommended)**
 
-  - macOS / Linux
+  ```bash
+  # macOS / Linux
+  curl -fsSL https://raw.githubusercontent.com/tanbro/uiautomator2-mcp-server/main/scripts/install.sh | bash
+  ```
 
-    ```bash
-    curl -fsSL https://raw.githubusercontent.com/tanbro/uiautomator2-mcp-server/main/scripts/install.sh | bash
-    ```
-
-  - Windows
-
-    ```powershell
-    irm https://raw.githubusercontent.com/tanbro/uiautomator2-mcp-server/main/scripts/install.ps1 | iex
-    ```
+  ```powershell
+  # Windows (PowerShell)
+  irm https://raw.githubusercontent.com/tanbro/uiautomator2-mcp-server/main/scripts/install.ps1 | iex
+  ```
 
   After installation, the short alias `u2mcp` is available:
 
@@ -212,19 +156,29 @@ The following are two optional enhanced package managers. You can choose to inst
   distributions older than that profile (CentOS 7, Debian 9) and Intel Macs have
   no pre-compiled binary and must install from PyPI below.
 
-- Run directly without installation
+  These binaries are built with PyInstaller; maintainers can see [CONTRIBUTING.md](CONTRIBUTING.md#building-standalone-executables) for how.
 
-  Using `uvx` (recommended) or `pipx run` from PyPI:
+- **Option 2 — run directly without installing**
+
+  Install [uv][] first (one command; `uvx` is part of the uv toolkit and can run
+  any package from PyPI without manual installation):
 
   ```bash
-  # Run directly with uvx (recommended)
-  uvx uiautomator2-mcp-server stdio
+  # macOS / Linux
+  curl -LsSf https://astral.sh/uv/install.sh | sh
 
-  # Or run directly with pipx
-  pipx run uiautomator2-mcp-server stdio
+  # Windows (PowerShell)
+  powershell -c "irm https://astral.sh/uv/install.ps1 | iex"
+  # or: winget install --id=astral-sh.uv -e
   ```
 
-  **If you need global installation for long-term use**, you can also choose to install:
+  Then run:
+
+  ```bash
+  uvx uiautomator2-mcp-server stdio
+  ```
+
+- **Option 3 — install from PyPI**
 
   ```bash
   # Install using uv (tool method)
@@ -243,65 +197,16 @@ The following are two optional enhanced package managers. You can choose to inst
   u2mcp --version
   ```
 
+  After installation, the short alias `u2mcp` is available:
+
+  ```bash
+  u2mcp --version
+  ```
+
 ----
-
-If you don't want to use [uv][], [pipx][] or other third-party package managers, you can directly use [Python][]'s default package manager [pip][] to install this software:
-
-```bash
-python -m pip install uiautomator2-mcp-server
-```
 
 > **Note on Package Name:** \
 > While the CLI command is `u2mcp`, the PyPI package name is `uiautomator2-mcp-server`. We plan to simplify this to `u2mcp` in v1.0.0. For now, please install using the full package name above.
-
-> ℹ️ **Note**: \
-> [pip][] **does not support** running without installation
-
-### Building a Standalone Executable
-
-You can bundle the server into a standalone application — no Python installation required on the target machine.
-
-#### PyInstaller (Recommended)
-
-Fast build, no C compiler required.
-
-```bash
-# 1. Install PyInstaller
-uv sync --group pyinstaller
-
-# 2. Build
-pyinstaller u2mcp.spec
-```
-
-This produces a `dist/u2mcp/` directory containing the executable and all runtime files. Distribute the entire folder as a portable application.
-
-#### Nuitka
-
-Compiles Python to C, producing native `.so`/`.pyd`/`.dll` binaries — provides a basic level of source code protection. Requires a C/C++ compiler (MSVC on Windows, GCC/Clang on Linux/macOS).
-
-Build options are pre-configured in `main.py` via [Nuitka project directives](https://nuitka.net/user-documentation/user-manual.html#nuitka-project-options):
-
-```bash
-# 1. Install Nuitka
-uv sync --group nuitka
-
-# 2. Build
-nuitka main.py
-```
-
-#### Running the Bundled Server
-
-Regardless of which tool you used:
-
-```bash
-# STDIO mode (for local MCP clients)
-u2mcp stdio
-
-# HTTP mode (for remote access)
-u2mcp http -H 0.0.0.0 -p 8000
-```
-
-> **Note:** The output bundles the Python runtime and all Python dependencies, so the target machine does not need Python, pip, or uv installed. However, `adb` must still be available on the system PATH (or set via the `ADBUTILS_ADB_PATH` environment variable).
 
 ### Running Modes
 

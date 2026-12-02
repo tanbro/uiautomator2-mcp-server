@@ -309,4 +309,96 @@ By contributing to this project, you agree that your contributions will be licen
 - Use `to_thread.run_sync()` for CPU-bound operations
 - Use `use_device()` context manager for device access
 
+## Building Standalone Executables
+
+You can bundle the server into a standalone application — no Python installation required on the target machine.
+
+### PyInstaller (Recommended)
+
+Fast build, no C compiler required.
+
+```bash
+# 1. Install PyInstaller
+uv sync --group pyinstaller
+
+# 2. Build
+pyinstaller u2mcp.spec
+```
+
+This produces a `dist/u2mcp/` directory containing the executable and all runtime files. Distribute the entire folder as a portable application.
+
+### Nuitka
+
+Compiles Python to C, producing native `.so`/`.pyd`/`.dll` binaries — provides a basic level of source code protection. Requires a C/C++ compiler (MSVC on Windows, GCC/Clang on Linux/macOS).
+
+Build options are pre-configured in `main.py` via [Nuitka project directives](https://nuitka.net/user-documentation/user-manual.html#nuitka-project-options):
+
+```bash
+# 1. Install Nuitka
+uv sync --group nuitka
+
+# 2. Build
+nuitka main.py
+```
+
+#### Running the Bundled Server
+
+Regardless of which tool you used:
+
+```bash
+# STDIO mode (for local MCP clients)
+u2mcp stdio
+
+# HTTP mode (for remote access)
+u2mcp http -H 0.0.0.0 -p 8000
+```
+
+> **Note:** The output bundles the Python runtime and all Python dependencies, so the target machine does not need Python, pip, or uv installed. However, `adb` must still be available on the system PATH (or set via the `ADBUTILS_ADB_PATH` environment variable).
+
+中文说明：
+
+你可以将服务器打包为独立应用——目标机器无需安装 Python。
+
+### PyInstaller（推荐）
+
+构建速度快，无需 C 编译器。
+
+```bash
+# 1. 安装 PyInstaller
+uv sync --group pyinstaller
+
+# 2. 构建
+pyinstaller u2mcp.spec
+```
+
+构建完成后会在 `dist/u2mcp/` 目录生成可执行文件及所有运行时文件。将整个目录作为便携应用分发即可。
+
+### Nuitka
+
+将 Python 编译为 C，生成原生的 `.so`/`.pyd`/`.dll` 二进制文件——提供基本的源码保护。需要 C/C++ 编译器（Windows 上为 MSVC，Linux/macOS 上为 GCC/Clang）。
+
+构建选项已通过 [Nuitka 项目指令](https://nuitka.net/user-documentation/user-manual.html#nuitka-project-options)预配置在 `main.py` 中：
+
+```bash
+# 1. 安装 Nuitka
+uv sync --group nuitka
+
+# 2. 构建
+nuitka main.py
+```
+
+### 运行打包后的服务器
+
+无论使用哪种工具：
+
+```bash
+# STDIO 模式（本地 MCP 客户端）
+u2mcp stdio
+
+# HTTP 模式（远程访问）
+u2mcp http -H 0.0.0.0 -p 8000
+```
+
+> **注意：** 输出已包含 Python 运行时和所有 Python 依赖，目标机器不需要安装 Python、pip 或 uv。但系统 PATH 中仍需有 `adb`（或通过 `ADBUTILS_ADB_PATH` 环境变量指定路径）。
+
 Thank you for contributing to uiautomator2-mcp-server!

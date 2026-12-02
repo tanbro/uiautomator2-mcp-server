@@ -108,93 +108,13 @@ u2mcp stdio
 
 ------
 
-> **💡 工具选择建议：**
->
-> - **MCP 客户端使用**（Claude Desktop、Cursor 等）：推荐安装 **[uv][]**，使用 `uvx` 直接运行 Python 包
-> - **独立运行/调试**：可以使用 **[uv][]**、**[pip][]** 或 **[pipx][]**
->
-> 大多数情况下，安装 **uv** 即可满足所有需求。
+> **💡 安装方式怎么选？** 各种方式装的都是同一个服务。国内网络推荐走 PyPI（方式一），并先按下节配置镜像源；如果能访问 GitHub，安装脚本可以直接得到独立二进制（方式二）。若你的 MCP 客户端配置使用 `uvx`，则需要安装 uv（见方式一）。
 
 ------
 
-### 安装增强的第三方 Python 包管理器
+## 国内可用的镜像源
 
-以下推荐两种可选的增强型包管理器，可仍选其一安装。如果不想使用，可跳过本步骤。
-
-- 安装 `uv`（推荐|可选）
-
-  大多数 MCP 客户端（如 Claude Desktop）使用 `uvx` 来运行 Python MCP 服务器。`uvx` 是 [uv][] 工具套件的一部分。
-
-  > **为什么选择 `uvx`？** `uvx` 可以直接从 PyPI 运行 Python 包，无需手动安装——只需使用 `uvx package-name`，其余的它会自动处理。这使得它非常适合 MCP 客户端配置。
-
-  **macOS / Linux:**
-  ```bash
-  curl -LsSf https://astral.sh/uv/install.sh | sh
-  ```
-
-  **Windows (PowerShell):**
-  ```powershell
-  powershell -c "irm https://astral.sh/uv/install.ps1 | iex"
-  ```
-
-  或使用 `winget`:
-  ```powershell
-  winget install --id=astral-sh.uv -e
-  ```
-
-  验证安装：
-  ```bash
-  uv --version
-  uvx --version
-  ```
-
-- 安装 `pipx`（可选）
-
-  [pipx][] 是另一个用于在隔离环境中安装和运行 Python CLI 应用程序的工具。
-
-  > **`pipx` vs `uvx`：** 和 `uvx` 一样，`pipx` 也可以通过 `pipx run package-name` 直接运行包。不过 `uvx` 通常更快，在 MCP 生态系统中也更常用。
-
-  **macOS / Linux:**
-  ```bash
-  python3 -m pip install --user pipx
-  python3 -m pipx ensurepath
-  ```
-
-  **Windows:**
-  ```powershell
-  python -m pip install --user pipx
-  python -m pipx ensurepath
-  ```
-
-### 国内可用的镜像源
-
-#### uv 镜像源
-
-安装完毕之后，如果 [uv][] 下载软件包的速度较慢，可以配置国内镜像源:
-
-**方法一：配置文件**
-
-创建或编辑 `~/.config/uv/uv.toml`（macOS/Linux）或 `%APPDATA%\uv\uv.toml`（Windows）：
-
-```toml
-[[index]]
-url = "https://mirrors.aliyun.com/pypi/simple/"
-default = true
-```
-
-**方法二：环境变量**
-
-- **macOS/Linux** (添加到 `~/.bashrc`、`~/.zshrc` 等):
-```bash
-export UV_DEFAULT_INDEX=https://mirrors.aliyun.com/pypi/simple/
-```
-
-- **Windows** (系统环境变量):
-```
-UV_DEFAULT_INDEX=https://mirrors.aliyun.com/pypi/simple/
-```
-
-#### pip 镜像源
+### pip 镜像源
 
 如果使用 [pip][] 或 [pipx][] ，可以这样配置国内镜像源:
 
@@ -233,6 +153,32 @@ PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/
 
 此配置对 [pip][] 和 [pipx][] 都生效。
 
+### uv 镜像源
+
+如果 [uv][] 下载软件包的速度较慢，可以配置国内镜像源（用 `uvx` 运行本服务或 `uv tool install` 安装时会用到）:
+
+**方法一：配置文件**
+
+创建或编辑 `~/.config/uv/uv.toml`（macOS/Linux）或 `%APPDATA%\uv\uv.toml`（Windows）：
+
+```toml
+[[index]]
+url = "https://mirrors.aliyun.com/pypi/simple/"
+default = true
+```
+
+**方法二：环境变量**
+
+- **macOS/Linux** (添加到 `~/.bashrc`、`~/.zshrc` 等):
+```bash
+export UV_DEFAULT_INDEX=https://mirrors.aliyun.com/pypi/simple/
+```
+
+- **Windows** (系统环境变量):
+```
+UV_DEFAULT_INDEX=https://mirrors.aliyun.com/pypi/simple/
+```
+
 ### 镜像源列表
 
 - **阿里云**：`https://mirrors.aliyun.com/pypi/simple/`
@@ -243,19 +189,67 @@ PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/
 
 ## 安装
 
-- 下载安装预编译的执行文件(推荐，但国内网络可能无法访问)：
+- **方式一（国内推荐）—— 通过 PyPI**
 
-  - macOS / Linux
+  安装 [uv][]（`uvx` 是 uv 工具套件的一部分，可以直接从 PyPI 运行任何包，无需手动安装）：
 
-    ```bash
-    curl -fsSL https://raw.githubusercontent.com/tanbro/uiautomator2-mcp-server/main/scripts/install.sh | bash
-    ```
+  **国内网络**：官方安装脚本（astral.sh）实际从 GitHub Releases 下载，可能无法访问。推荐用 pip 或 winget 安装：
 
-  - Windows
+  ```bash
+  # 用 pip 安装（建议先按上文"国内可用的镜像源"节配置 pip 镜像）
+  python -m pip install uv
 
-    ```powershell
-    irm https://raw.githubusercontent.com/tanbro/uiautomator2-mcp-server/main/scripts/install.ps1 | iex
-    ```
+  # 或 Windows 上用 winget（微软源，国内一般可达）
+  winget install --id=astral-sh.uv -e
+  ```
+
+  **海外网络**：
+
+  ```bash
+  # macOS / Linux
+  curl -LsSf https://astral.sh/uv/install.sh | sh
+
+  # Windows (PowerShell)
+  powershell -c "irm https://astral.sh/uv/install.ps1 | iex"
+  ```
+
+  免安装直接运行：
+
+  ```bash
+  uvx uiautomator2-mcp-server stdio
+  ```
+
+  **如需全局安装长期使用**：
+
+  ```bash
+  # 用 uv (工具模式) 安装
+  uv tool install uiautomator2-mcp-server
+
+  # 或用 pipx 安装
+  pipx install uiautomator2-mcp-server
+
+  # 或者用 pip 安装
+  python -m pip install uiautomator2-mcp-server
+  ```
+
+  安装后, 命令 `u2mcp` 可用:
+
+  ```bash
+  u2mcp --version
+  ```
+
+
+- **方式二（可选）—— 预编译二进制安装脚本**（需能访问 raw.githubusercontent.com，国内网络可能无法访问）：
+
+  ```bash
+  # macOS / Linux
+  curl -fsSL https://raw.githubusercontent.com/tanbro/uiautomator2-mcp-server/main/scripts/install.sh | bash
+  ```
+
+  ```powershell
+  # Windows (PowerShell)
+  irm https://raw.githubusercontent.com/tanbro/uiautomator2-mcp-server/main/scripts/install.ps1 | iex
+  ```
 
   安装后, 命令 `u2mcp` 可用:
 
@@ -275,97 +269,14 @@ PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/
   资产名用 Rust 风格的 target triple, 以后换 ABI 是新增一个 triple, 不是改命名规则。
   Linux 的下限由构建镜像决定, 不在这里维护一个数字 —— 上面那个镜像是个 manylinux profile,
   名字里就写了它对准的 glibc。musl 系统 (如 Alpine)、比该 profile 更老的发行版
-  (如 CentOS 7 / Debian 9), 以及 Intel Mac 都没有预编译产物, 只能按下面从 PyPI 安装。
+  (如 CentOS 7 / Debian 9), 以及 Intel Mac 都没有预编译产物, 只能按方式一从 PyPI 安装。
 
-- 免安装直接执行
-
-  使用 `uvx` (推荐) 或 `pipx run` 直接一键从 PyPI 下载运行:
-
-  ```bash
-  uvx uiautomator2-mcp-server stdio
-  ```
-
-  或
-
-  ```bash
-  pipx run uiautomator2-mcp-server stdio
-  ```
-
-  **如需全局安装长期使用**, 可以这样安装:
-
-  ```bash
-  # 用 uv (工具模式) 安装
-  uv tool install uiautomator2-mcp-server
-
-  # 或用 pipx 安装
-  pipx install uiautomator2-mcp-server
-
-  # 或者用 pip 安装
-  python -m pip install uiautomator2-mcp-server
-  ```
-
-  安装后, 命令 `u2mcp` 可用:
-
-  ```bash
-  u2mcp --version
-  ```
+  这些二进制用 PyInstaller 构建，维护者请参见 [CONTRIBUTING.md](CONTRIBUTING.md#building-standalone-executables)。
 
 ----
 
-如果不想使用 [uv][], [pipx][] 等第三方包管理器，可以直接使用 [Python][] 默认的包管理器 [pip][] 安装这个软件：
-
-```bash
-python -m pip install uiautomator2-mcp-server
-```
-
-> ℹ️ **注意**: \
-> [pip][] **不支持**免安装直接运行
-
-### 打包为独立可执行文件
-
-你可以将服务器打包为独立应用——目标机器无需安装 Python。
-
-#### PyInstaller（推荐）
-
-构建速度快，无需 C 编译器。
-
-```bash
-# 1. 安装 PyInstaller
-uv sync --group pyinstaller
-
-# 2. 构建
-pyinstaller u2mcp.spec
-```
-
-构建完成后会在 `dist/u2mcp/` 目录生成可执行文件及所有运行时文件。将整个目录作为便携应用分发即可。
-
-#### Nuitka
-
-将 Python 编译为 C，生成原生的 `.so`/`.pyd`/`.dll` 二进制文件——提供基本的源码保护。需要 C/C++ 编译器（Windows 上为 MSVC，Linux/macOS 上为 GCC/Clang）。
-
-构建选项已通过 [Nuitka 项目指令](https://nuitka.net/user-documentation/user-manual.html#nuitka-project-options)预配置在 `main.py` 中：
-
-```bash
-# 1. 安装 Nuitka
-uv sync --group nuitka
-
-# 2. 构建
-nuitka main.py
-```
-
-#### 运行打包后的服务器
-
-无论使用哪种工具：
-
-```bash
-# STDIO 模式（本地 MCP 客户端）
-u2mcp stdio
-
-# HTTP 模式（远程访问）
-u2mcp http -H 0.0.0.0 -p 8000
-```
-
-> **注意：** 输出已包含 Python 运行时和所有 Python 依赖，目标机器不需要安装 Python、pip 或 uv。但系统 PATH 中仍需有 `adb`（或通过 `ADBUTILS_ADB_PATH` 环境变量指定路径）。
+> **包名说明**: \
+> CLI 命令是 `u2mcp`，但 PyPI 包名是 `uiautomator2-mcp-server`。计划在 v1.0.0 简化为 `u2mcp`，目前请使用上面的完整包名安装。
 
 ### 运行模式
 
