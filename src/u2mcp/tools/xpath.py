@@ -138,7 +138,7 @@ async def xpath_save_screenshot(serial: str, xpath: str, file: str) -> str:
             im = device.xpath(xpath).screenshot()
             return save_image(im, file)
 
-    return await to_thread.run_sync(_run)
+        return await to_thread.run_sync(_run)
 
 
 @mcp.tool("xpath_get_text", tags={"xpath", "xpath:query"})

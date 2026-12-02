@@ -184,8 +184,8 @@ async def screenshot(serial: str, format: ImageFormatType = "jpeg", display_id: 
             im = device.screenshot(display_id=display_id) if display_id >= 0 else device.screenshot()
             return encode_image(raise_if_not_pil_image(im), format)
 
-    data_url, height, width = await to_thread.run_sync(_run)
-    return {"image": data_url, "height": height, "width": width}
+        data_url, height, width = await to_thread.run_sync(_run)
+        return {"image": data_url, "height": height, "width": width}
 
 
 @mcp.tool("save_screenshot", tags={"device", "device:capture", "screen", "screen:capture"})
@@ -209,7 +209,7 @@ async def save_screenshot(serial: str, file: str, display_id: int = -1) -> str:
             im = device.screenshot(display_id=display_id) if display_id >= 0 else device.screenshot()
             return save_image(raise_if_not_pil_image(im), file)
 
-    return await to_thread.run_sync(_run)
+        return await to_thread.run_sync(_run)
 
 
 @mcp.tool("dump_hierarchy", tags={"device", "device:capture"})
@@ -238,12 +238,14 @@ async def dump_hierarchy(
     async with use_device(serial) as device:
 
         def _run():
-            xml_str = device.dump_hierarchy(
-                compressed=compressed, pretty=pretty, max_depth=max_depth if max_depth > 0 else None
+            xml_str = (
+                device.dump_hierarchy(compressed=compressed, pretty=pretty, max_depth=max_depth)
+                if max_depth > 0
+                else device.dump_hierarchy(compressed=compressed, pretty=pretty)
             )
-            if not xpath:
-                return xml_str
-            return filter_hierarchy_xml(xml_str, xpath)
+            if xpath:
+                return filter_hierarchy_xml(xml_str, xpath)
+            return xml_str
 
         return await to_thread.run_sync(_run)
 
@@ -275,8 +277,10 @@ async def save_dump_hierarchy(
     async with use_device(serial) as device:
 
         def _run():
-            xml_str = device.dump_hierarchy(
-                compressed=compressed, pretty=pretty, max_depth=max_depth if max_depth > 0 else None
+            xml_str = (
+                device.dump_hierarchy(compressed=compressed, pretty=pretty, max_depth=max_depth)
+                if max_depth > 0
+                else device.dump_hierarchy(compressed=compressed, pretty=pretty)
             )
             if xpath:
                 xml_str = filter_hierarchy_xml(xml_str, xpath)
@@ -288,7 +292,7 @@ async def save_dump_hierarchy(
             file_path.write_text(xml_str, encoding="utf-8")
             return file_path.resolve().as_posix()
 
-    return await to_thread.run_sync(_run)
+        return await to_thread.run_sync(_run)
 
 
 @mcp.tool("info", tags={"device", "device:info"})
@@ -302,7 +306,6 @@ async def info(serial: str) -> dict[str, Any]:
     Returns:
         dict[str,Any]: Device info
     """
-
     async with use_device(serial) as device:
         return await to_thread.run_sync(lambda: device.info)
 
