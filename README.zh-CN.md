@@ -103,8 +103,8 @@ u2mcp stdio
 ## 前置条件
 
 - [Python][] 3.11+
-- `adb` 在你的 PATH 中（通过 [Android SDK Platform Tools](https://developer.android.com/tools/releases/platform-tools) 安装)
 - Android 设备已开启 **USB 调试**
+- `adb`：各平台 `adbutils` wheel 自带（macOS、Linux x86_64、Windows），上述平台无需单独安装。其他平台或想使用自定 adb 时，安装 [Android SDK Platform Tools](https://developer.android.com/tools/releases/platform-tools) 并确保 `adb` 在 PATH 中（或设置 `ADBUTILS_ADB_PATH`）
 
 ------
 

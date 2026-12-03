@@ -111,8 +111,8 @@ All other commands remain the same (just add the transport subcommand).
 ## Prerequisites
 
 - [Python][] 3.11+
-- `adb` in your PATH (install via [Android SDK Platform Tools](https://developer.android.com/tools/releases/platform-tools))
 - Android device with **USB debugging enabled**
+- `adb`: bundled with the platform-specific `adbutils` wheels (macOS, Linux x86_64, Windows), so no separate install is needed on those platforms. On other platforms, or to use your own build, install [Android SDK Platform Tools](https://developer.android.com/tools/releases/platform-tools) and make sure `adb` is in your PATH (or set `ADBUTILS_ADB_PATH`)
 
 ------
 
