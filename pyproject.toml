@@ -21,7 +21,7 @@ dependencies = [
     # Declared directly: only reachable via uiautomator2, which places no bound on it.
     "Pillow>=13.0,<14",
     "certifi>=2026.10.19",
-    "typing_extensions>=4.12; python_version < '3.12'",
+    "typing_extensions>=4.12; python_version < '3.13'",
 ]
 description = "uiautomator2 mcp server"
 dynamic = ["version"]

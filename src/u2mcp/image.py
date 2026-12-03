@@ -1,8 +1,14 @@
+import sys
 from base64 import b64encode
 from contextlib import closing
 from io import BytesIO
 from pathlib import Path
-from typing import Any, TypeIs
+from typing import Any
+
+if sys.version_info >= (3, 13):  # pragma: no cover
+    from typing import TypeIs
+else:  # pragma: no cover
+    from typing_extensions import TypeIs
 
 from PIL.Image import Image
 
