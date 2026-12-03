@@ -19,26 +19,22 @@ repos:
       - id: check-builtin-literals
       - id: check-docstring-first
 
-  - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.17.6
-    hooks:
-      - id: ruff # Run the linter.
-        types_or: [python, pyi, jupyter]
-        args: [--fix]
-      - id: ruff-format # Run the formatter.
-        types_or: [python, pyi, jupyter]
-
-  - repo: local
-    hooks:
-      - id: mypy
-        name: mypy
-        entry: uv run mypy
-        language: python
-        types_or: [python, pyi, jupyter]
-        pass_filenames: false
-
   - repo: https://github.com/python-jsonschema/check-jsonschema
     rev: "0.40.0"
     hooks:
       - id: check-github-workflows
       - id: check-readthedocs
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.6
+    hooks:
+      - id: ruff
+        types_or: [python, pyi, jupyter, pyproject]
+        args: [--fix]
+      - id: ruff-format
+        types_or: [python, pyi, jupyter, markdown, quarto]
+
+  - repo: https://github.com/astral-sh/ty-pre-commit
+    rev: v1.0.0
+    hooks:
+      - id: ty

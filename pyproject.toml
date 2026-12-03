@@ -75,7 +75,6 @@ nuitka = ["nuitka", "importlib-metadata"]
 pyinstaller = ["PyInstaller"]
 test = ["pytest", "pytest-asyncio", "pytest-cov", "pytest-mock"]
 typing = [
-    "mypy",
     "types-lxml",
     "types-PySocks",
     "types-PyYAML",
