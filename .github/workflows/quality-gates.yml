@@ -1,8 +1,7 @@
 name: Quality Gates
 
-# Reusable quality gate: pre-commit hooks plus the test matrix. Called by
-# ci.yml (branch/PR pushes) and release.yml (tag pushes), so the gates
-# are defined once and cannot drift between the two pipelines.
+# Reusable quality gate: pre-commit hooks plus the test matrix.
+# Called by ci.yml (branch/PR pushes) and release.yml (tag pushes), so the gates are defined once and cannot drift between the two pipelines.
 on:
   workflow_call:
     secrets:
@@ -32,11 +31,9 @@ jobs:
 
       - name: Run pre-commit on all files
         run: |
-          # mypy runs from .mypy.ini with `packages = u2mcp`, so the project and
-          # its dependencies must be importable here; that is why this step also
-          # syncs rather than only running pre-commit (the step used to be named
-          # "Sync project environment (for mypy)"). Verify by running the job
-          # before removing it.
+          # mypy runs from .mypy.ini with `packages = u2mcp`, so the project and its dependencies must be importable here;
+          # that is why this step also syncs rather than only running pre-commit (the step used to be named "Sync project environment (for mypy)").
+          # Verify by running the job before removing it.
           uv sync --frozen --all-extras
           uvx pre-commit run --all-files
 
@@ -51,7 +48,8 @@ jobs:
         python-version: ["3.11", "3.13", "3.15"]
 
     steps:
-      - uses: actions/checkout@v7
+      - name: Checkout
+        uses: actions/checkout@v7
 
       - name: Install uv
         uses: astral-sh/setup-uv@v10.4.0

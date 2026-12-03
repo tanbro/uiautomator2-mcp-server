@@ -1,9 +1,7 @@
 name: Release
 
-# Tag pushes deliberately carry no `paths` filter: GitHub evaluates `paths`
-# against the pushed commits, and a tag push carries a commit set that may
-# not match, which can silently skip a release build. Release tags must
-# always run. The paths-filtered tests live in ci.yml instead.
+# Tag pushes deliberately carry no `paths` filter: GitHub evaluates `paths` against the pushed commits, and a tag push carries a commit set that may not match, which can silently skip a release build.
+# Release tags must always run. The paths-filtered tests live in ci.yml instead.
 on:
   workflow_dispatch:
   push:
@@ -37,8 +35,7 @@ jobs:
           set -euo pipefail
           uv run --no-project .github/scripts/check-release-tag.py
 
-  # Shared quality gates, defined once in the reusable workflow (quality-gates.yml) so this
-  # pipeline and ci.yml cannot drift apart.
+  # Shared quality gates, defined once in the reusable workflow (quality-gates.yml) so this pipeline and ci.yml cannot drift apart.
   tests:
     name: Quality gates (pre-commit + tests)
     uses: ./.github/workflows/quality-gates.yml
@@ -81,8 +78,7 @@ jobs:
     if: needs.check-release-tag.outputs.version != ''
     env:
       VERSION: ${{ needs.check-release-tag.outputs.version }}
-      # Rust-style target triple: the third slot is what distinguishes ABIs
-      # (gnu vs a future musl), so adding a target never reshapes the names.
+      # Rust-style target triple: the third slot is what distinguishes ABIs (gnu vs a future musl), so adding a target never reshapes the names.
       TARGET_TRIPLE: x86_64-unknown-linux-gnu
     steps:
       - uses: actions/checkout@v7
@@ -94,9 +90,9 @@ jobs:
       - name: Build executable
         env:
           SETUPTOOLS_SCM_PRETEND_VERSION: ${{ needs.check-release-tag.outputs.version }}
-        # The manylinux image's own CPython is static-only: /opt/python/*/lib ships no
-        # libpython .so, which PyInstaller refuses. uv-managed builds carry the shared
-        # library, so name the interpreter source instead of trusting the image's PATH.
+        # The manylinux image's own CPython is static-only:
+        # /opt/python/*/lib ships no libpython .so, which PyInstaller refuses.
+        # uv-managed builds carry the shared library, so name the interpreter source instead of trusting the image's PATH.
         run: uv run --frozen --managed-python --group pyinstaller pyinstaller u2mcp.spec
       - name: Package artifacts
         shell: bash
@@ -139,8 +135,7 @@ jobs:
         run: |
           test -n "$VERSION"
           mkdir -p executables
-          # tar preserves the executable bit that zip would lose on Unix
-          # Triples are CI's to mint; installers only map uname output to them.
+          # tar preserves the executable bit that zip would lose on Unix Triples are CI's to mint; installers only map uname output to them.
           # Keep the OS slot as "darwin" (what `uname -s` says), not "macos".
           tar -czf "executables/u2mcp-aarch64-apple-darwin-${VERSION}.tar.gz" -C dist u2mcp
       - name: Package artifacts (Windows 7z)

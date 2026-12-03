@@ -10,10 +10,8 @@ declared in the PEP-723 metadata above, which `uv run` resolves automatically.
 
 Behavior:
 - If GITHUB_REF is a tag (refs/tags/...): extract tag, strip a single leading 'v' if present.
-- Use packaging.Version to check PEP 440. If valid (a PyPI-publishable version),
-  write `version=<tag>` to GITHUB_OUTPUT.
-- If invalid or no tag, write `version=` (empty) so downstream jobs treat this
-  ref as a non-release and skip build/publish.
+- Use packaging.Version to check PEP 440：If valid (a PyPI-publishable version), write `version=<tag>` to GITHUB_OUTPUT.
+- If invalid or no tag, write `version=` (empty) so downstream jobs treat this ref as a non-release and skip build/publish.
 """
 
 from __future__ import annotations
