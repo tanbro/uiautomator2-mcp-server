@@ -212,7 +212,7 @@ async def test_dump_hierarchy_full(mock_u2_device, mocker: MockerFixture) -> Non
     result = await dump_hierarchy("emulator-5554")
 
     assert result == sample_xml
-    mock_u2_device.dump_hierarchy.assert_called_once_with(compressed=False, pretty=False, max_depth=None)
+    mock_u2_device.dump_hierarchy.assert_called_once_with(compressed=False, pretty=False)
 
 
 @pytest.mark.asyncio
@@ -284,7 +284,7 @@ async def test_dump_hierarchy_with_compressed_and_pretty(mock_u2_device, mocker:
 
     await dump_hierarchy("emulator-5554", compressed=True, pretty=True)
 
-    mock_u2_device.dump_hierarchy.assert_called_once_with(compressed=True, pretty=True, max_depth=None)
+    mock_u2_device.dump_hierarchy.assert_called_once_with(compressed=True, pretty=True)
 
 
 @pytest.mark.asyncio
@@ -308,7 +308,7 @@ async def test_dump_hierarchy_max_depth_negative_uses_none(mock_u2_device, mocke
 
     await dump_hierarchy("emulator-5554", max_depth=-1)
 
-    mock_u2_device.dump_hierarchy.assert_called_once_with(compressed=False, pretty=False, max_depth=None)
+    mock_u2_device.dump_hierarchy.assert_called_once_with(compressed=False, pretty=False)
 
 
 @pytest.mark.asyncio
@@ -413,7 +413,7 @@ async def test_save_dump_hierarchy_default_pretty_true(mock_u2_device, mocker: M
     await save_dump_hierarchy("emulator-5554", str(output_path))
 
     # Verify pretty=True was passed
-    mock_u2_device.dump_hierarchy.assert_called_once_with(compressed=False, pretty=True, max_depth=None)
+    mock_u2_device.dump_hierarchy.assert_called_once_with(compressed=False, pretty=True)
 
 
 @pytest.mark.asyncio
