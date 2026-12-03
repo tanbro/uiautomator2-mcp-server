@@ -45,7 +45,7 @@ if ($OS -eq "darwin" -and $arch -eq "x64") {
 }
 
 # Map the detected pair onto a release target triple. CI mints the triples (see
-# .github/workflows/ci.yml); this table is the only naming knowledge the script
+# .github/workflows/release.yml); this table is the only naming knowledge the script
 # carries, and an unmapped pair means "we do not build for you" -- known here,
 # before spending a manifest fetch on a guess. Windows on ARM already collapsed
 # to x64 above, so it needs no row.

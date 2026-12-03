@@ -97,7 +97,6 @@ jobs:
       - name: Package artifacts
         shell: bash
         run: |
-          test -n "$VERSION"
           mkdir -p executables
           # tar preserves the executable bit that zip would lose on Unix
           tar -czf "executables/u2mcp-${TARGET_TRIPLE}-${VERSION}.tar.gz" -C dist u2mcp
@@ -107,17 +106,16 @@ jobs:
           name: pyinstaller-executables-linux
           path: executables/
 
-  build-executable:
-    name: Build Executable (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+  build-executable-macos:
+    name: Build Executable (macos-arm64)
+    # arm64 image; TARGET_TRIPLE below must match the image's architecture
+    runs-on: macos-15
     needs: [check-release-tag, tests]
-    strategy:
-      fail-fast: true
-      matrix:
-        os: [windows-latest, macos-latest]
     if: needs.check-release-tag.outputs.version != ''
     env:
       VERSION: ${{ needs.check-release-tag.outputs.version }}
+      # Keep the OS slot as "darwin" (what `uname -s` says), not "macos".
+      TARGET_TRIPLE: aarch64-apple-darwin
     steps:
       - uses: actions/checkout@v7
       - name: Install uv
@@ -130,25 +128,45 @@ jobs:
           SETUPTOOLS_SCM_PRETEND_VERSION: ${{ needs.check-release-tag.outputs.version }}
         run: uv run --frozen --group pyinstaller pyinstaller u2mcp.spec
       - name: Package artifacts
-        if: runner.os != 'Windows'
-        shell: bash
         run: |
-          test -n "$VERSION"
           mkdir -p executables
-          # tar preserves the executable bit that zip would lose on Unix Triples are CI's to mint; installers only map uname output to them.
-          # Keep the OS slot as "darwin" (what `uname -s` says), not "macos".
-          tar -czf "executables/u2mcp-aarch64-apple-darwin-${VERSION}.tar.gz" -C dist u2mcp
-      - name: Package artifacts (Windows 7z)
-        if: runner.os == 'Windows'
+          # tar preserves the executable bit that zip would lose on Unix
+          tar -czf "executables/u2mcp-${TARGET_TRIPLE}-${VERSION}.tar.gz" -C dist u2mcp
+      - name: Store the executable
+        uses: actions/upload-artifact@v7
+        with:
+          name: pyinstaller-executables-macos
+          path: executables/
+
+  build-executable-windows:
+    name: Build Executable (windows-x86_64)
+    runs-on: windows-latest
+    needs: [check-release-tag, tests]
+    if: needs.check-release-tag.outputs.version != ''
+    env:
+      VERSION: ${{ needs.check-release-tag.outputs.version }}
+      TARGET_TRIPLE: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+      - name: Build executable
+        env:
+          SETUPTOOLS_SCM_PRETEND_VERSION: ${{ needs.check-release-tag.outputs.version }}
+        run: uv run --frozen --group pyinstaller pyinstaller u2mcp.spec
+      - name: Package artifacts
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force executables | Out-Null
           # Invoke with a leading & and a space so 7z resolves from PATH
-          & 7z a -r "executables\u2mcp-x86_64-pc-windows-msvc-$($env:VERSION).zip" "dist\u2mcp"
+          & 7z a -r "executables\u2mcp-$($env:TARGET_TRIPLE)-$($env:VERSION).zip" "dist\u2mcp"
       - name: Store the executable
         uses: actions/upload-artifact@v7
         with:
-          name: pyinstaller-executables-${{ matrix.os }}
+          name: pyinstaller-executables-windows
           path: executables/
 
   publish:
@@ -176,14 +194,10 @@ jobs:
   github-release:
     name: Create GitHub Release
     runs-on: ubuntu-latest
-    needs: [check-release-tag, build, build-executable, build-executable-linux]
+    needs: [check-release-tag, build, build-executable-macos, build-executable-windows, build-executable-linux]
     if: needs.check-release-tag.outputs.version != ''
-    permissions:
-      contents: write
 
     steps:
-      - uses: actions/checkout@v7
-
       - name: Download distribution packages
         uses: actions/download-artifact@v8
         with:

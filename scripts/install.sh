@@ -41,7 +41,7 @@ if [[ "${OS}" == "darwin" && "${ARCH}" == "x64" ]]; then
 fi
 
 # Map the detected pair onto a release target triple. CI mints the triples (see
-# .github/workflows/ci.yml); this table is the only naming knowledge the script
+# .github/workflows/release.yml); this table is the only naming knowledge the script
 # carries, and an unmapped pair means "we do not build for you" -- which is
 # known here, before spending a manifest fetch on a guess.
 case "${OS}/${ARCH}" in
