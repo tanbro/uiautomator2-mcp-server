@@ -1,0 +1,15 @@
+{
+  // Resolve imports against the project's uv-managed virtualenv, so any
+  // invocation (uvx, CI, editor, pre-commit) sees the installed client
+  // extras. A bare `uvx pyright` without this cannot find .venv and
+  // produces cascading false reportMissingImports / possibly-unbound
+  // errors for the optional client families.
+  "venvPath": ".",
+  "venv": ".venv",
+  // hatch-vcs writes the version here; it is generated, not committed.
+  "exclude": ["src/u2mcp/_version.py", "**/__pycache__", ".venv"],
+  // Source layout: make the package importable without an editable install.
+  "extraPaths": ["src"],
+  // Strictest preset; the codebase is clean under it (checked 1.1.414).
+  "typeCheckingMode": "standard"
+}

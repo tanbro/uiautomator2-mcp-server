@@ -10,10 +10,8 @@ on:
         required: false
 
 jobs:
-  pre-commit:
+  static-check:
     runs-on: ubuntu-latest
-    env:
-      LUALS_VERSION: 3.19.1
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -23,16 +21,43 @@ jobs:
         with:
           enable-cache: true
 
+      - name: Compute cache month
+        run: echo "CACHE_MONTH=$(date +%Y-%m)" >> "${GITHUB_ENV}"
+
       - name: Cache pre-commit environments
         uses: actions/cache@v6
         with:
           path: ~/.cache/pre-commit
           key: pre-commit-${{ hashFiles('.pre-commit-config.yaml') }}
 
+      - name: Sync project environment
+        run: uv sync --dev
+
       - name: Run pre-commit on all files
-        run: |
-          uv sync --frozen --all-extras
-          uvx pre-commit run --all-files
+        run: uvx pre-commit run --all-files
+
+      - name: Cache mypy results
+        uses: actions/cache@v6
+        with:
+          path: .mypy_cache
+          key: mypy-${{ runner.os }}-${{ env.CACHE_MONTH }}-${{ hashFiles('pyproject.toml', 'src/**/*.py') }}
+          restore-keys: mypy-${{ runner.os }}-${{ env.CACHE_MONTH }}-
+
+      # `--with` injects mypy without adding it to any dependency group;
+      # unpinned, so every run checks against the latest release.
+      - name: Run mypy
+        run: uv run --with mypy mypy
+
+      # pyrightconfig.json resolves imports against .venv (see the comments in that file):
+      # a bare run without the installed extras produces cascading false reportMissingImport errors for the optional client families.
+      - name: Cache pyright (node bundle)
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/pyright
+          key: pyright-${{ runner.os }}-${{ env.CACHE_MONTH }}
+
+      - name: Run pyright
+        run: uvx pyright
 
   test:
     name: Test (${{ matrix.os }}, Python ${{ matrix.python-version }})
