@@ -62,7 +62,7 @@ jobs:
   test:
     name: Test (${{ matrix.os }}, Python ${{ matrix.python-version }})
     runs-on: ${{ matrix.os }}
-    needs: [pre-commit]
+    needs: [static-check]
     strategy:
       fail-fast: true
       matrix:
