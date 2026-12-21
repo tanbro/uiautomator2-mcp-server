@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "u2mcp": {
+      "command": "python",
+      "args": ["-m", "u2mcp"]
+    }
+  }
+}
