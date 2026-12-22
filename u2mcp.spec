@@ -4,7 +4,9 @@ from PyInstaller.utils.hooks import collect_data_files, collect_submodules, copy
 
 a = Analysis(  # type: ignore  # noqa: F821
     ["main.py"],
-    datas=copy_metadata("uiautomator2-mcp-server", recursive=True) + collect_data_files("u2mcp"),
+    datas=copy_metadata("uiautomator2-mcp-server", recursive=True)
+        + collect_data_files("u2mcp")
+        + collect_data_files("adbutils"),
     hiddenimports=collect_submodules("u2mcp.tools"),
     excludes=[
         "mypy",
