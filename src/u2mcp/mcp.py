@@ -38,6 +38,7 @@ __all__ = ["make_mcp", "mcp"]
 # Initialized by make_mcp() function.
 # Do not use before calling make_mcp()
 mcp: FastMCP
+_mcp_created = False
 
 # Global XPath timeout setting.
 # Initialized by make_mcp() function.
@@ -180,7 +181,9 @@ def make_mcp(
     progress: Progress | None = None,
     console: Console | None = None,
 ) -> FastMCP:
-    global mcp, _xpath_timeout
+    global mcp, _mcp_created, _xpath_timeout
+    if _mcp_created:
+        raise RuntimeError("mcp was already created")
     _xpath_timeout = xpath_timeout
     params: dict[str, Any] = {"name": "uiautomator2", "instructions": __doc__}
     lifespan_kwargs: dict[str, Any] = {
@@ -197,10 +200,11 @@ def make_mcp(
         lifespan_kwargs["progress"] = progress
     if console is not None:
         lifespan_kwargs["console"] = console
-    params.update(lifespan=partial(_lifespan, **lifespan_kwargs))
+    params["lifespan"] = partial(_lifespan, **lifespan_kwargs)
     if token:
         params["auth"] = _SimpleTokenAuthProvider(token=token)
     mcp = FastMCP(**params)
+    _mcp_created = True
 
     # Add middleware to fix empty responses if enabled
     if fix_empty_responses:

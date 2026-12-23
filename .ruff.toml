@@ -1,4 +1,5 @@
 src = ["src"]
+exclude = ["src/**/version.py"]
 extend-exclude = ["docs"]
 line-length = 128
 
