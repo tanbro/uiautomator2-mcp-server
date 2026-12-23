@@ -116,7 +116,7 @@ def stdio(
         exclude_tags: Exclude tools with these tags (repeatable or a list in the config file, e.g., --exclude-tags device:shell).
         include_tools: Only expose tools with these names (repeatable or a list in the config file, e.g., --include-tools click --include-tools screenshot).
         exclude_tools: Exclude tools with these names (repeatable or a list in the config file, e.g., --exclude-tools shell_command).
-        xpath_timeout: Default timeout in seconds for XPath element lookup (default: 20.0).
+        xpath_timeout: Default timeout in seconds for XPath element lookup.
         print_tags: Show enabled tags and tools at startup.
         fix_empty_responses: Convert null tool responses to empty string compatibility.
         show_fastmcp_banner: Show FastMCP banner on startup.
@@ -173,7 +173,7 @@ def http(
         exclude_tags: Exclude tools with these tags (repeatable or a list in the config file, e.g., --exclude-tags device:shell).
         include_tools: Only expose tools with these names (repeatable or a list in the config file, e.g., --include-tools click --include-tools screenshot).
         exclude_tools: Exclude tools with these names (repeatable or a list in the config file, e.g., --exclude-tools shell_command).
-        xpath_timeout: Default timeout in seconds for XPath element lookup (default: 20.0).
+        xpath_timeout: Default timeout in seconds for XPath element lookup.
         print_tags: Show enabled tags and tools at startup.
         fix_empty_responses: Convert null tool responses to empty string compatibility.
         show_fastmcp_banner: Show FastMCP banner on startup.
@@ -208,13 +208,12 @@ def http(
     if json_response:
         transport_kwargs["json_response"] = json_response
 
-    mcp.run(transport="streamable-http", show_banner=show_fastmcp_banner, **transport_kwargs)
+    mcp.run(transport="http", show_banner=show_fastmcp_banner, **transport_kwargs)
 
 
 @app.command(group=info_group)
 def tools():
     """List all available MCP tools."""
-
     console = Console()
     mcp = initial_mcp(console)
     anyio.run(lambda: print_tool_help(mcp, console, None))
