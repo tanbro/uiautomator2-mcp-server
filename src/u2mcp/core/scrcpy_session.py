@@ -22,6 +22,7 @@ task is spawned into the global background task group (``background.py``).
 
 from __future__ import annotations
 
+import random
 import socket
 import struct
 import threading
@@ -97,9 +98,18 @@ DEVICE_NAME_LENGTH = 64
 VIDEO_CODEC_META_SIZE = 12  # codec id (u32) + width (i32) + height (i32)
 FRAME_META_SIZE = 12  # pts_and_flags (i64) + packet size (u32)
 
-# abstract socket name on the device; no ``scid`` is passed, so the server
-# listens on the plain ``scrcpy`` name (see DesktopConnection.getSocketName)
-LOCAL_SOCKET_NAME = "scrcpy"
+# abstract socket base name on the device. Each session passes a random
+# ``scid`` (see DesktopConnection.getSocketName in scrcpy-server), so the
+# server binds ``scrcpy_{scid:08x}`` instead of the plain ``scrcpy`` name —
+# sessions never collide with a leftover server from a previous run, another
+# MCP process, or the desktop scrcpy client, and can never attach to one.
+_LOCAL_SOCKET_BASE = "scrcpy"
+
+
+def socket_name(scid: int) -> str:
+    """Abstract-namespace socket name for a session identified by ``scid``."""
+    return f"{_LOCAL_SOCKET_BASE}_{scid:08x}"
+
 
 # remote path of the pushed server jar on the device
 REMOTE_JAR_PATH = f"/data/local/tmp/u2mcp/{SERVER_ASSET_NAME}"
@@ -243,6 +253,7 @@ class ScrcpySession:
     ) -> None:
         self._serial = serial
         self._adb = adb_device
+        self._scid: int | None = None  # random per-start; identifies our server instance
         self._max_size = max_size
         self._max_fps = max_fps
         self._video_bit_rate = video_bit_rate
@@ -301,6 +312,7 @@ class ScrcpySession:
 
         # as_file yields the real path for filesystem layouts and cleans up any temp extraction (zipped resources) on exit;
         # the push must therefore happen inside the context.
+        self._scid = random.getrandbits(32)
         package = version.__package__
         if package is None:
             raise RuntimeError("package is None")
@@ -362,10 +374,11 @@ class ScrcpySession:
             self._server_proc_conn = None
 
     def _open_channels(self) -> tuple[socket.socket, socket.socket]:
+        name = socket_name(self._scid)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
         network = adbutils.Network.LOCAL_ABSTRACT
-        video_sock = self._adb.create_connection(network, LOCAL_SOCKET_NAME)
+        video_sock = self._adb.create_connection(network, name)
         try:
-            control_sock = self._adb.create_connection(network, LOCAL_SOCKET_NAME)
+            control_sock = self._adb.create_connection(network, name)
         except BaseException:
             video_sock.close()
             raise
@@ -377,6 +390,7 @@ class ScrcpySession:
     def _spawn_server(self) -> None:
         options = [
             "log_level=warn",
+            f"scid={self._scid}",
             f"max_size={self._max_size}",
             f"max_fps={self._max_fps}",
             f"video_bit_rate={self._video_bit_rate}",

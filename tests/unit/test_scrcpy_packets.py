@@ -129,6 +129,40 @@ class TestServerJarResolution:
             assert SERVER_ASSET_NAME in str(jar)
 
 
+class TestScidIsolation:
+    """Each session gets a random scid so it can never attach to a foreign server."""
+
+    def test_socket_name_format_is_scrcpy_8hex(self):
+        from u2mcp.core.scrcpy_session import socket_name
+
+        assert socket_name(0) == "scrcpy_00000000"
+        assert socket_name(0x1234ABCD) == "scrcpy_1234abcd"
+        assert socket_name((1 << 32) - 1) == "scrcpy_ffffffff"
+
+    def test_spawn_and_channels_use_the_unique_scid_name(self, mocker):
+        import adbutils
+
+        import u2mcp.core.scrcpy_session as mod
+
+        adb = mocker.MagicMock()
+        adb.create_connection.return_value = mocker.MagicMock()
+        session = mod.ScrcpySession("serial", adb)
+        session._scid = 0x1234ABCD
+
+        session._spawn_server()
+        cmd = adb.open_shell.call_args[0][0]
+        assert "scid=305441741" in cmd  # 0x1234ABCD
+
+        video, control = session._open_channels()
+        name = mod.socket_name(session._scid)
+        assert adb.create_connection.call_args_list == [
+            mocker.call(adbutils.Network.LOCAL_ABSTRACT, name),
+            mocker.call(adbutils.Network.LOCAL_ABSTRACT, name),
+        ]
+        video.close()
+        control.close()
+
+
 class TestSendControlDisconnect:
     @pytest.mark.asyncio
     async def test_failed_send_tears_down_session(self, mocker):
