@@ -688,7 +688,7 @@ wheels = [
 
 [[package]]
 name = "cyclopts"
-version = "5.8.1"
+version = "5.9.0"
 source = { registry = "https://mirrors.aliyun.com/pypi/simple" }
 dependencies = [
     { name = "attrs" },
@@ -696,9 +696,9 @@ dependencies = [
     { name = "rich" },
     { name = "rich-rst" },
 ]
-sdist = { url = "https://mirrors.aliyun.com/pypi/packages/c1/b2/302560af7a43af5d402f210cf82ada86d8ea577ec825f694a8cdc2d007b2/cyclopts-5.8.1.tar.gz", hash = "sha256:7c53515e5e7b63f19c6b8aa41f62ac867d55eb1879892c1f25e817be5147733b" }
+sdist = { url = "https://mirrors.aliyun.com/pypi/packages/de/37/37aea79f1beb9ad69f780b5f088d81b5bcfd3f3deb55269e67adb3e0c0cc/cyclopts-5.9.0.tar.gz", hash = "sha256:b356fb0133ed7a26286135b7799d4e0328bb141ce185059cbe64d773d07190a6" }
 wheels = [
-    { url = "https://mirrors.aliyun.com/pypi/packages/9d/dc/dd0cba31b9dd3e28321152bb5099ee33b3c45aded4ae10f4a8318b306ed7/cyclopts-5.8.1-py3-none-any.whl", hash = "sha256:04fc8b9c62d0972a484dda2c0d185fec7bc3130cc499e13384019ab4c705b402" },
+    { url = "https://mirrors.aliyun.com/pypi/packages/a2/0e/75ecb4581c45adcec138a5a7e34e39f71c400e002d0d2af01ba25aa77838/cyclopts-5.9.0-py3-none-any.whl", hash = "sha256:93ffd06566f431fa1bb2b7f1f67f2cc9177b3f41878aa03c857696324acf0a3f" },
 ]
 
 [package.optional-dependencies]
@@ -772,19 +772,19 @@ wheels = [
 
 [[package]]
 name = "fastmcp"
-version = "4.2.10"
+version = "4.2.11"
 source = { registry = "https://mirrors.aliyun.com/pypi/simple" }
 dependencies = [
     { name = "fastmcp-slim", extra = ["client", "server"] },
 ]
-sdist = { url = "https://mirrors.aliyun.com/pypi/packages/92/2d/1e6ea9af02f1dd532dab2afb5ecb9725248081f3f972c814a6fefbcbd359/fastmcp-4.2.10.tar.gz", hash = "sha256:3bf4e2e8efdd6ea96a84bbc091249edb575dd9ac6566eed3bcd748d6247f9943" }
+sdist = { url = "https://mirrors.aliyun.com/pypi/packages/bb/f7/b554f5a347bad7e96aa6b0d40211273314fc5e239d61c6f8d6a48d44a88e/fastmcp-4.2.11.tar.gz", hash = "sha256:85f89f73cc5fd942c7f7eb5f36716fc4addbe20d740c1e23886453eff46ec0b9" }
 wheels = [
-    { url = "https://mirrors.aliyun.com/pypi/packages/77/b5/95a84488e6190a1f99f46d3c22e221014aa99206b00ff92017dd5116a134/fastmcp-4.2.10-py3-none-any.whl", hash = "sha256:1a1d4388480eb09ea4597a414cf3400b89bd06d12d9d47d4ac70fc072964deb6" },
+    { url = "https://mirrors.aliyun.com/pypi/packages/58/72/30445a4b1c1b5e57b3e4953d6d90e01a14f0aa489db17cd32f83565b2026/fastmcp-4.2.11-py3-none-any.whl", hash = "sha256:e27edb678f0c30f586ba97f504e84bbb4726e2ca0e20ae5f75e82579e17f7a3f" },
 ]
 
 [[package]]
 name = "fastmcp-slim"
-version = "4.2.10"
+version = "4.2.11"
 source = { registry = "https://mirrors.aliyun.com/pypi/simple" }
 dependencies = [
     { name = "mcp-types" },
@@ -795,9 +795,9 @@ dependencies = [
     { name = "rich" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://mirrors.aliyun.com/pypi/packages/1a/04/603dd3060c002fbb5eb4a82aba64932397e40cda6f6dd9877adf35707a9c/fastmcp_slim-4.2.10.tar.gz", hash = "sha256:dc0513078d42a5f4382c827ea137fa72a7e437040d2233881a36be7c3e22d4cd" }
+sdist = { url = "https://mirrors.aliyun.com/pypi/packages/39/2b/7b369d779441ad654bb09792aeb0aabccc36bff23401413fc9cc51fb6429/fastmcp_slim-4.2.11.tar.gz", hash = "sha256:0fd9cd6a10602eafe78359dc35d07d22fd11f6238d9fe837d8adf77370ddbfb2" }
 wheels = [
-    { url = "https://mirrors.aliyun.com/pypi/packages/ef/1b/79540a36ae7a96785e2dab0967fc3462abb9f58cf268b37c56fd16b8c57d/fastmcp_slim-4.2.10-py3-none-any.whl", hash = "sha256:9f766c00705f6922cd005a5d177439dc7957538ef4870457b9ca7b85b918b2d5" },
+    { url = "https://mirrors.aliyun.com/pypi/packages/24/9a/136f034a821ce1382911ebae93a5a5f27407a36da4b5760db5824afdacc7/fastmcp_slim-4.2.11-py3-none-any.whl", hash = "sha256:a7ca6d08c609a645ffb8931c37b4a5c7efbabdc8a965871f9ae3885c658e3649" },
 ]
 
 [package.optional-dependencies]
@@ -812,6 +812,7 @@ client = [
     { name = "py-key-value-aio", extra = ["filetree", "memory"] },
     { name = "pyyaml" },
     { name = "starlette" },
+    { name = "truststore", marker = "sys_platform != 'emscripten'" },
 ]
 server = [
     { name = "beartype", marker = "python_full_version >= '3.15'" },
@@ -833,6 +834,7 @@ server = [
     { name = "python-multipart" },
     { name = "pyyaml" },
     { name = "starlette" },
+    { name = "truststore", marker = "sys_platform != 'emscripten'" },
     { name = "uncalled-for" },
     { name = "uvicorn" },
     { name = "watchfiles" },
@@ -841,11 +843,11 @@ server = [
 
 [[package]]
 name = "griffelib"
-version = "2.4.1"
+version = "2.5.0"
 source = { registry = "https://mirrors.aliyun.com/pypi/simple" }
-sdist = { url = "https://mirrors.aliyun.com/pypi/packages/36/e2/0f5d8ed08766bc6dcd3eebf5a6623d83cbca33a6e4c90aef57156ce745ad/griffelib-2.4.1.tar.gz", hash = "sha256:40c028dd2e623f464423f0e11e3c553158f1cf4f1368239a370534d73e1407ff" }
+sdist = { url = "https://mirrors.aliyun.com/pypi/packages/ca/bc/221710187cb9739b178bf3638bbe74928cde13bb95bd974d47eb162e6428/griffelib-2.5.0.tar.gz", hash = "sha256:9b920dc4da5bcd5bd14b34a8bc5e757ac43f2b03e580836aaf393210fcec6375" }
 wheels = [
-    { url = "https://mirrors.aliyun.com/pypi/packages/de/02/1156d5f5307f573b901b14373848b84e69ca6cab09169b8cc97d16a181f9/griffelib-2.4.1-py3-none-any.whl", hash = "sha256:76bc562f936ad1ce198d2cf6d0731bd5c92a7d934b69ef828ef22ee0ffdb62ce" },
+    { url = "https://mirrors.aliyun.com/pypi/packages/ca/32/3d23054a0c8d96fec75a3dfb5a9c3483ba227d9a3fc757b84afc2b6cc443/griffelib-2.5.0-py3-none-any.whl", hash = "sha256:585fde796d3766998962a7cf9b7f8c4764087b54d53d40a1100611456552c1c8" },
 ]
 
 [[package]]
@@ -1157,7 +1159,7 @@ wheels = [
 
 [[package]]
 name = "mcp"
-version = "2.4.0"
+version = "2.4.1"
 source = { registry = "https://mirrors.aliyun.com/pypi/simple" }
 dependencies = [
     { name = "anyio" },
@@ -1175,22 +1177,22 @@ dependencies = [
     { name = "typing-inspection" },
     { name = "uvicorn", marker = "sys_platform != 'emscripten'" },
 ]
-sdist = { url = "https://mirrors.aliyun.com/pypi/packages/41/05/35f6937746fb272bafd1b0b2cabf497babadfec71c3e6bbbff812aa387a0/mcp-2.4.0.tar.gz", hash = "sha256:d34b032a711ba9228d8e313bdb5d3c47faaeee5e8af0a837e232e6aeb8e126bf" }
+sdist = { url = "https://mirrors.aliyun.com/pypi/packages/b4/15/6cf6ac2bd3132052f1339f366a5684940083a291834ce973bd6cead7c083/mcp-2.4.1.tar.gz", hash = "sha256:9617ceb4193b1f6600c38749a71a5ec707fbc1201f8ae5bff2d951252eb5030d" }
 wheels = [
-    { url = "https://mirrors.aliyun.com/pypi/packages/46/42/90d1c636f34f05596c35acbc32065f0858de7d4aa266a73c4048e15fbff3/mcp-2.4.0-py3-none-any.whl", hash = "sha256:17eaeb940d1f8e379b9fd18af621f33cfcafc6928a17b28bfe51285c58565875" },
+    { url = "https://mirrors.aliyun.com/pypi/packages/d5/76/065b985741857b145f8b3bec92548f39ae1781d52f58e21c583c5a34ca46/mcp-2.4.1-py3-none-any.whl", hash = "sha256:172d0b4eca9ec477363d66482792d4f94fffed40d63983403bf4ed9d179f0681" },
 ]
 
 [[package]]
 name = "mcp-types"
-version = "2.4.0"
+version = "2.4.1"
 source = { registry = "https://mirrors.aliyun.com/pypi/simple" }
 dependencies = [
     { name = "pydantic" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://mirrors.aliyun.com/pypi/packages/f1/25/ece32408c8088058c25293bf89f440b94365a235cff0fd826470eaad782d/mcp_types-2.4.0.tar.gz", hash = "sha256:e4894e2cdea74d676929e7a79d18f48651d4d550be9ef2a4f56287493f8aad53" }
+sdist = { url = "https://mirrors.aliyun.com/pypi/packages/7b/c6/7826eabde68c0a74093477d0f07d81b418ceaa49812a5e19d8745c017af9/mcp_types-2.4.1.tar.gz", hash = "sha256:330e190ecf6bf41386cf101fd275545f68479887c2c44d622658d749b367295a" }
 wheels = [
-    { url = "https://mirrors.aliyun.com/pypi/packages/b5/05/be50b2e8ee105ed4b414db224b3c27dff371275c4f8c403def8ddefb7b40/mcp_types-2.4.0-py3-none-any.whl", hash = "sha256:d1506a9032d6f94fb3b7adaf00cd63315e7c73e7c19a43bbb1f22634daf48c7d" },
+    { url = "https://mirrors.aliyun.com/pypi/packages/ed/d4/f2a4bf200fc0511a73e198e621ff197f4a851df90f4b9bc1d4afa5beb6ae/mcp_types-2.4.1-py3-none-any.whl", hash = "sha256:7de6ba58ee5448a5609e7b78781c84bea90d6dbf624eaee0f62ff1adc8be8f3a" },
 ]
 
 [[package]]
@@ -1730,11 +1732,11 @@ wheels = [
 
 [[package]]
 name = "pygments"
-version = "2.21.0"
+version = "2.21.1"
 source = { registry = "https://mirrors.aliyun.com/pypi/simple" }
-sdist = { url = "https://mirrors.aliyun.com/pypi/packages/49/2e/ced460408999b33da6b31b0021b0f37d329e202d4169aeb164493778f25b/pygments-2.21.0.tar.gz", hash = "sha256:610ca751c9bc2492b38eb9a38a7fbc93edbbb2d7182edaf34e66ae493dee5c8c" }
+sdist = { url = "https://mirrors.aliyun.com/pypi/packages/79/ed/5d12f19e8ad5e6a2ba0e1e10cdb1de6ee77a266065dc893645412aeb82bc/pygments-2.21.1.tar.gz", hash = "sha256:53c6f74de0141a082ac434e208b3f467b4698804b75b40e5e1570f331b04243d" }
 wheels = [
-    { url = "https://mirrors.aliyun.com/pypi/packages/71/46/17f022dd3e953bf20a04a028a21ec746d942f8d2af30fa0f124fa0e6a684/pygments-2.21.0-py3-none-any.whl", hash = "sha256:2363c69b61c4a97c838da3b130dcd6468f4848992b21a82f2a63ec34377137d9" },
+    { url = "https://mirrors.aliyun.com/pypi/packages/1e/69/7571ad1e4f4bc84a53d917d18e4cf0b75c2c71b2ee5baeb44637a91c47f6/pygments-2.21.1-py3-none-any.whl", hash = "sha256:25abec17e464ad42ce80606a0f2f9d9097c59868e168ec41f28620c1d74f15e6" },
 ]
 
 [[package]]
@@ -2266,14 +2268,14 @@ wheels = [
 
 [[package]]
 name = "types-jsonschema"
-version = "4.26.0.20261220"
+version = "4.26.0.20261223"
 source = { registry = "https://mirrors.aliyun.com/pypi/simple" }
 dependencies = [
     { name = "referencing" },
 ]
-sdist = { url = "https://mirrors.aliyun.com/pypi/packages/60/e4/8de259f2ead845da9296625bc0fc0f735fb6f1a77db6d63451650ff5d86d/types_jsonschema-4.26.0.20261220.tar.gz", hash = "sha256:3fd93d54ea2883f3a059b658f5c7e1a4e6d8fd837fbc8e8dd08215061b85390b" }
+sdist = { url = "https://mirrors.aliyun.com/pypi/packages/3c/7a/cb53cfec12495372054826ecda070e5a5056d3928b05fc402d6385fbb570/types_jsonschema-4.26.0.20261223.tar.gz", hash = "sha256:5bce92265d78c84d883e10af814007c84646e5b22f309a2acf851007c2373aeb" }
 wheels = [
-    { url = "https://mirrors.aliyun.com/pypi/packages/3a/c3/692d33668b7479ed5d78b3d563df8ea6c9fb48f087fe6c53df33c19363dc/types_jsonschema-4.26.0.20261220-py3-none-any.whl", hash = "sha256:00cf3bb9c38d969e0c467a8679d7f85cc1dd0a1054b6e15ed98aad461ec1cf3e" },
+    { url = "https://mirrors.aliyun.com/pypi/packages/e2/44/07aba2b0a2dac43a62fd037fc9bdf1f841e73793e1552b1ca5d8220be26a/types_jsonschema-4.26.0.20261223-py3-none-any.whl", hash = "sha256:4e38dfcf2b43f85566371f9be0f7a4c20e34b72bc0d9f07e1d1d255ad7e637ba" },
 ]
 
 [[package]]
@@ -2311,20 +2313,20 @@ wheels = [
 
 [[package]]
 name = "types-pywin32"
-version = "312.0.0.20261220"
+version = "312.0.0.20261223"
 source = { registry = "https://mirrors.aliyun.com/pypi/simple" }
-sdist = { url = "https://mirrors.aliyun.com/pypi/packages/94/5f/1e91d9afc335fc960d0b79d0875f170d2e96275f7c6531a2916dbac1063f/types_pywin32-312.0.0.20261220.tar.gz", hash = "sha256:7814ef8c6cdc34ceee1737b85573250ebb1e8e2a99d9b228cddb3e8398d9356d" }
+sdist = { url = "https://mirrors.aliyun.com/pypi/packages/4d/a8/e4296f874d60522096af3a6cc778b1d7e499106e7b4d9c3472c45df2e07d/types_pywin32-312.0.0.20261223.tar.gz", hash = "sha256:7d0ce6008914aea4c60373d5da12721e8124f30cb1b3c6d9147b96bf3cfa824b" }
 wheels = [
-    { url = "https://mirrors.aliyun.com/pypi/packages/5b/d0/d03ee7f49b3130743e41eb996b6840f3bf13ded16efa339e5b51fd24da60/types_pywin32-312.0.0.20261220-py3-none-any.whl", hash = "sha256:8c8ccac13b45bef470aa3e580bc55f79a0b9efed16225b55855a1c832bf30196" },
+    { url = "https://mirrors.aliyun.com/pypi/packages/ca/33/0e5634504c823752df20a71d531837e448826201e30916f393114bb17421/types_pywin32-312.0.0.20261223-py3-none-any.whl", hash = "sha256:f494127837b893f44ed3e2491597d2c59c1e1f2e43fbd299da17838c8413be81" },
 ]
 
 [[package]]
 name = "types-pyyaml"
-version = "6.0.12.20261220"
+version = "6.0.12.20261223"
 source = { registry = "https://mirrors.aliyun.com/pypi/simple" }
-sdist = { url = "https://mirrors.aliyun.com/pypi/packages/a8/15/2448ba21f33c8a1b1eef7fdc2626dee3064bf46c0d285def28b110db4b8e/types_pyyaml-6.0.12.20261220.tar.gz", hash = "sha256:3b04312cb013424b07765f8ab386cd26b5e2b7f22026afe2ea74e3992726067e" }
+sdist = { url = "https://mirrors.aliyun.com/pypi/packages/18/79/df1a3d7e28a50ff7410984c9b816030689afa559ae8f37f28f52b7a0e520/types_pyyaml-6.0.12.20261223.tar.gz", hash = "sha256:f5aaa733554cdeaa0095d8a4681ac931c11b5966a0f97341f99c94e4a6f4e640" }
 wheels = [
-    { url = "https://mirrors.aliyun.com/pypi/packages/36/78/3c3a46c49bddee9391e86f327088e5a052f188d47f92b5e1b91a7f82ab3f/types_pyyaml-6.0.12.20261220-py3-none-any.whl", hash = "sha256:d64bf06d1c034cfbf3c9abebefdb3df3432511e21703a2225322b1d7f973feee" },
+    { url = "https://mirrors.aliyun.com/pypi/packages/11/69/70598298f3ac640ab863b683593baa96feb03c4f35776e5a7e7f081c75d0/types_pyyaml-6.0.12.20261223-py3-none-any.whl", hash = "sha256:44e1b677c9ef8ef5aec744fcba218e7dc44e3d950ada971fdcbe447f617b46be" },
 ]
 
 [[package]]
@@ -2377,7 +2379,7 @@ wheels = [
 
 [[package]]
 name = "uiautomator2"
-version = "3.15.0"
+version = "3.15.2"
 source = { registry = "https://mirrors.aliyun.com/pypi/simple" }
 dependencies = [
     { name = "adbutils" },
@@ -2387,9 +2389,9 @@ dependencies = [
     { name = "requests" },
     { name = "retry2" },
 ]
-sdist = { url = "https://mirrors.aliyun.com/pypi/packages/08/65/0cb824a0989c165c0a2e53e5f8def04edc20bb3d4624c9dc4735711e51ee/uiautomator2-3.15.0.tar.gz", hash = "sha256:a9c5a1cb9e2458bd2e46efba997ba3297df85063933646426f15d7a1fb10fb34" }
+sdist = { url = "https://mirrors.aliyun.com/pypi/packages/06/df/c399b6cc9425e05c7f66a685f5b8a13b6f251db255ffebb543f73f4fed59/uiautomator2-3.15.2.tar.gz", hash = "sha256:f8c17180fd6c95acaafdfe3b9a15eacee045c68dde0b31b5bd4f19436d8f0f59" }
 wheels = [
-    { url = "https://mirrors.aliyun.com/pypi/packages/81/b3/361f67899d3dd9771e71e7fab39737fcb05da40b4ba82a825d862a775173/uiautomator2-3.15.0-py3-none-any.whl", hash = "sha256:9dab82fd2d1f26a0593bec192f2639ebcad62e76280e4dfda35f6b81698600e3" },
+    { url = "https://mirrors.aliyun.com/pypi/packages/68/b2/cd16f42698cccf1b2d1afe86eb02c953c538b9a5950e9e2b8f77af21cf38/uiautomator2-3.15.2-py3-none-any.whl", hash = "sha256:56f8d705b818cd4ca5e7605a25f14b2d5c5485e1148f962b47fa293a1bf58b7b" },
 ]
 
 [[package]]
@@ -2408,13 +2410,12 @@ dependencies = [
 [package.optional-dependencies]
 vision = [
     { name = "av" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://mirrors.aliyun.com/pypi/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "numpy", version = "2.5.5", source = { registry = "https://mirrors.aliyun.com/pypi/simple" }, marker = "python_full_version >= '3.12'" },
 ]
 
 [package.dev-dependencies]
 dev = [
-    { name = "av" },
-    { name = "numpy", version = "2.4.6", source = { registry = "https://mirrors.aliyun.com/pypi/simple" }, marker = "python_full_version < '3.12'" },
-    { name = "numpy", version = "2.5.5", source = { registry = "https://mirrors.aliyun.com/pypi/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },
@@ -2442,9 +2443,6 @@ test = [
     { name = "pytest-mock" },
 ]
 typing = [
-    { name = "av" },
-    { name = "numpy", version = "2.4.6", source = { registry = "https://mirrors.aliyun.com/pypi/simple" }, marker = "python_full_version < '3.12'" },
-    { name = "numpy", version = "2.5.5", source = { registry = "https://mirrors.aliyun.com/pypi/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "types-jsonschema" },
     { name = "types-lxml" },
     { name = "types-pygments" },
@@ -2461,6 +2459,7 @@ requires-dist = [
     { name = "certifi", specifier = ">=2026.10.19" },
     { name = "cyclopts", extras = ["yaml"] },
     { name = "fastmcp", specifier = ">=4.1.2,<5.0" },
+    { name = "numpy", marker = "extra == 'vision'", specifier = ">=1.26" },
     { name = "pillow", specifier = ">=13.0,<14" },
     { name = "platformdirs", specifier = ">=4.0" },
     { name = "typing-extensions", marker = "python_full_version < '3.13'", specifier = ">=4.12" },
@@ -2470,8 +2469,6 @@ provides-extras = ["vision"]
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "av" },
-    { name = "numpy" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },
@@ -2497,8 +2494,6 @@ test = [
     { name = "pytest-mock", specifier = ">=3.15.1" },
 ]
 typing = [
-    { name = "av" },
-    { name = "numpy" },
     { name = "types-jsonschema" },
     { name = "types-lxml" },
     { name = "types-pygments" },

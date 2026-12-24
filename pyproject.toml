@@ -53,7 +53,7 @@ requires = ["setuptools>=84.1.0", "setuptools-scm>=8"]
 # Optional extras for the scrcpy video/vision channel (see docs/specs/scrcpy-vision-tools.md).
 # PyAV provides H.264 decoding; opencv/numpy/scenedetect are added in a later PR.
 [project.optional-dependencies]
-vision = ["av>=12,<16"]
+vision = ["av>=12,<16", "numpy>=1.26"]
 
 [tool.setuptools_scm]
 version_file = "src/u2mcp/version.py"
@@ -81,8 +81,6 @@ nuitka = ["nuitka", "importlib-metadata"]
 pyinstaller = ["PyInstaller"]
 test = ["pytest", "pytest-asyncio", "pytest-cov", "pytest-mock>=3.15.1"]
 typing = [
-    "av",  # optional runtime extra (`vision`); needed for static analysis of the scrcpy session
-    "numpy",  # transitive of av at runtime; needed for static analysis
     "types-lxml",
     "types-PySocks",
     "types-PyYAML",
