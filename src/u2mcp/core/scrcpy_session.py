@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING
 import adbutils
 
 if TYPE_CHECKING:
-    import numpy as np
+    import numpy as np  # runtime dep of the optional `vision` extra
 
 __all__ = (
     "SCRCPY_SERVER_VERSION",
