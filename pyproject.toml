@@ -51,9 +51,9 @@ build-backend = "setuptools.build_meta"
 requires = ["setuptools>=84.1.0", "setuptools-scm>=8"]
 
 # Optional extras for the scrcpy video/vision channel (see docs/specs/scrcpy-vision-tools.md).
-# PyAV provides H.264 decoding; opencv/numpy/scenedetect are added in a later PR.
+# PyAV provides H.264 decoding; scenedetect brings opencv-python-headless for scene detection.
 [project.optional-dependencies]
-vision = ["av>=12,<16", "numpy>=1.26"]
+vision = ["av>=12,<16", "numpy>=1.26", "scenedetect>=0.6"]
 
 [tool.setuptools_scm]
 version_file = "src/u2mcp/version.py"

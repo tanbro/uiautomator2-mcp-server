@@ -45,6 +45,8 @@ if TYPE_CHECKING:
     import av
     import numpy as np  # runtime dep of the optional `vision` extra
 
+    from .video_tasks import TaskResult, VideoTask
+
 __all__ = (
     "SCRCPY_SERVER_VERSION",
     "ScrcpyError",
@@ -282,6 +284,8 @@ class _VideoWorker:
         self._error: str | None = None  # why the thread stopped, None while running
         self._ready = False  # handshake completed
         self._stop_flag = False  # intentional stop; suppresses error recording
+        self._task_guard = threading.Lock()
+        self._active_task: VideoTask | None = None  # single active task; facade serializes
 
     # -- control surface (sync, called from the façade) -------------------------
 
@@ -337,6 +341,45 @@ class _VideoWorker:
         """Return the codec/dimensions metadata, or None before the handshake."""
         with self._lock:
             return self._video_meta
+
+    # -- task surface (sync, called from the façade) ------------------------------
+
+    def submit_task(self, task: VideoTask, deadline: float) -> None:
+        """Activate a task; decoded frames are dispatched to it until done."""
+        with self._task_guard:
+            if self._stop_flag or not self.is_running():
+                raise ScrcpyError(f"scrcpy video worker for {self._serial!r} is not running")
+            if self._active_task is not None:
+                raise ScrcpyError(f"a video task is already active on {self._serial!r}")
+            task.start(deadline)
+            self._active_task = task
+
+    def cancel_task(self) -> None:
+        """Deactivate the active task, finishing it as ``expired`` if needed."""
+        with self._task_guard:
+            task = self._active_task
+            if task is None:
+                return
+            if not task.done():
+                task.expire()
+            self._active_task = None
+
+    def _dispatch(self, seq: int, frame: np.ndarray) -> None:
+        """Hand one decoded frame to the active task (zero copy) and retire it."""
+        with self._task_guard:
+            task = self._active_task
+        if task is None or task.done():
+            return
+        try:
+            task.on_frame(seq, frame)
+        except Exception as e:  # noqa: BLE001 - a task failure must not kill the stream
+            task.fail(e)
+        if task.finished() or task.expired(time.monotonic()):
+            if not task.done():
+                task.expire()
+            with self._task_guard:
+                if self._active_task is task:
+                    self._active_task = None
 
     # -- thread body -------------------------------------------------------------
 
@@ -420,6 +463,8 @@ class _VideoWorker:
                 with self._lock:
                     self._latest_bgr = bgr
                     self._frame_seq += 1
+                    seq = self._frame_seq
+                self._dispatch(seq, bgr)
 
     def _decode_payload(self, codec: av.CodecContext, payload: bytes) -> np.ndarray | None:
         """Decode one H.264 payload; returns the last frame, or None."""
@@ -462,6 +507,7 @@ class ScrcpySession:
         self._connect_timeout = connect_timeout
 
         self._control_lock = Lock()  # serializes control sends across tasks
+        self._task_lock = Lock()  # single active video task per session; callers queue here
         self._worker: _VideoWorker | None = None
         self._control_sock: socket.socket | None = None
         self._server_proc_conn: adbutils.AdbConnection | None = None  # adb shell running app_process
@@ -523,6 +569,36 @@ class ScrcpySession:
             if remaining <= 0:
                 raise TimeoutError(f"no frame newer than {after_seq} within {timeout}s on device {self._serial!r}")
             await anyio.sleep(min(0.005, remaining))
+
+    async def run_task(self, task: VideoTask, timeout: float) -> TaskResult:
+        """Run a video task on the Connection; return its outcome.
+
+        The task receives decoded frames from the Connection thread until it
+        finishes, expires at its deadline, or fails — then its ``result()``
+        is returned. ``timeout`` is the wall-clock ceiling (the task's own
+        window may end sooner). Exactly one task runs at a time: concurrent
+        callers serialize on the per-session task lock.
+        """
+        async with self._task_lock:
+            worker = self._worker
+            if worker is None or not self.is_alive():
+                raise ScrcpyError(f"scrcpy session for {self._serial!r} is not running")
+            deadline = time.monotonic() + timeout
+            worker.submit_task(task, deadline)
+            try:
+                while True:
+                    if worker.error() is not None:
+                        raise ScrcpyError(f"scrcpy session for {self._serial!r} died while running a task: {worker.error()}")
+                    if task.done():
+                        return task.result()
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        worker.cancel_task()
+                        raise TimeoutError(f"video task did not finish within {timeout}s on device {self._serial!r}")
+                    await anyio.sleep(min(0.005, remaining))
+            finally:
+                # never leave a stale task blocking the next submit
+                worker.cancel_task()
 
     async def start(self) -> None:
         """Provision the server, connect both channels and start decoding."""
