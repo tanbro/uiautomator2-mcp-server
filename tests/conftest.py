@@ -17,6 +17,18 @@ from u2mcp.mcp import make_mcp
 make_mcp()
 
 
+@pytest.fixture(autouse=True)
+def reset_mcp_singleton(monkeypatch: pytest.MonkeyPatch):
+    """Allow tests to call make_mcp() repeatedly.
+
+    make_mcp() guards against duplicate creation in production, but the unit
+    tests deliberately create fresh instances, so lift the guard for each test.
+    """
+    import u2mcp.mcp
+
+    monkeypatch.setattr(u2mcp.mcp, "_mcp_created", False)
+
+
 @pytest.fixture
 def mock_u2_device(mocker: MockerFixture):
     """Create a mocked uiautomator2 device.

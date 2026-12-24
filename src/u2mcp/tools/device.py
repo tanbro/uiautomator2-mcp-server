@@ -169,7 +169,7 @@ async def screenshot(serial: str, format: ImageFormatType = "jpeg", display_id: 
     Args:
         serial (str): Android device serialno.
         format (ImageFormatType): Image format. Defaults to "jpeg".
-        display_id (int): use specific display if device has multiple screen. Defaults to -1.
+        display_id (int): use specific display if device has multiple screen. Defaults to -1 (default screen).
 
     Returns:
         dict[str,Any]: Screenshot image JPEG data with the following keys:
@@ -196,7 +196,7 @@ async def save_screenshot(serial: str, file: str, display_id: int = -1) -> str:
     Args:
         serial(str): Android device serial number.
         file(str): File path to save the screenshot. Supports both absolute and relative paths.
-        display_id(int): Use specific display if device has multiple screens. Defaults to -1 (default display).
+        display_id(int): Use specific display if device has multiple screens. Defaults to -1 (default screen).
 
     Returns:
         str: Screenshot save file path

@@ -22,6 +22,11 @@ from u2mcp.mcp import make_mcp
 @pytest.fixture(scope="module")
 def tools_by_name() -> dict[str, Any]:
     """All registered MCP tools, keyed by tool name."""
+    import u2mcp.mcp
+
+    # This module-scoped fixture runs before the conftest autouse reset,
+    # so lift the duplicate-creation guard directly.
+    u2mcp.mcp._mcp_created = False
     return {tool.name: tool for tool in asyncio.run(make_mcp().list_tools())}
 
 

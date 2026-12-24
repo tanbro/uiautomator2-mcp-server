@@ -65,7 +65,13 @@ class TestToolInventoryRegistration:
         expected = decorated_tool_names()
         assert expected, "no @mcp.tool decorators found; the parser has rotted"
 
+        # Lift the duplicate-creation guard so this test can build the two
+        # fresh instances it exists to compare.
+        import u2mcp.mcp
+
+        u2mcp.mcp._mcp_created = False
         first = make_mcp()
+        u2mcp.mcp._mcp_created = False
         second = make_mcp()
 
         assert await registered_tool_names(first) == expected

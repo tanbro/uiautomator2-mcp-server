@@ -26,8 +26,8 @@ TOOL_MODULES = (
     "xpath",
 )
 
-# Modules whose decorators have already run against a (previous) server
-# instance; these must be reloaded on subsequent make_mcp() calls.
+# Modules whose decorators have already run against a (previous) server instance;
+# these must be reloaded on subsequent make_mcp() calls.
 _registered_modules: set[str] = set()
 
 
