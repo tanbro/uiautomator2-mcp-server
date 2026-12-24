@@ -15,6 +15,7 @@
     "dist",
     "scripts",
     "examples",
+    ".github/scripts",
   ],
   // Source layout: make the package importable without an editable install.
   "extraPaths": ["src"],

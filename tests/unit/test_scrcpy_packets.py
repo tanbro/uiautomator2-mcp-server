@@ -339,7 +339,7 @@ class TestTapPipelinesBothActions:
             session._control_sock = send_sock
 
             baseline = await session.tap(540, 1200, 1080, 2400)
-            assert baseline == 0  # sampled before the send; no worker → frame_seq 0
+            assert baseline == 0  # sampled before the send; no worker → seq 0
 
             # a single pipe write carrying both inject_touch messages (32B each)
             recv_sock.settimeout(1)
@@ -353,3 +353,58 @@ class TestTapPipelinesBothActions:
         assert payload[32] == TYPE_INJECT_TOUCH_EVENT
         assert payload[33] == ACTION_UP
         assert struct.unpack(">q", payload[34:42])[0] == -1  # pointer id of UP
+
+
+class TestWaitForFrame:
+    """wait_for_frame is the single video bridge: poll seq cheaply, copy once."""
+
+    @staticmethod
+    def _session_with_worker(mocker):
+        import u2mcp.core.scrcpy_session as mod
+
+        session = mod.ScrcpySession("serial", None)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
+        worker = mocker.MagicMock()
+        worker.error.return_value = None
+        session._worker = worker
+        return session, worker
+
+    @pytest.mark.asyncio
+    async def test_returns_seq_and_frame_once_seq_advances(self, mocker):
+        import numpy as np
+
+        session, worker = self._session_with_worker(mocker)
+        worker.seq.side_effect = [0, 3]  # first poll: nothing; second poll: hit
+        frame = np.zeros((2, 2, 3), dtype=np.uint8)
+        worker.snapshot.return_value = (3, frame)
+
+        got, out = await session.wait_for_frame(0, 1.0)
+        assert got == 3
+        assert out is frame
+        worker.snapshot.assert_called_once()  # frame copied once, on the hit
+
+    @pytest.mark.asyncio
+    async def test_worker_death_raises_scrcpy_error(self, mocker):
+        import u2mcp.core.scrcpy_session as mod
+
+        session, worker = self._session_with_worker(mocker)
+        worker.error.return_value = "ScrcpyError: video socket closed by peer"
+
+        with pytest.raises(mod.ScrcpyError, match="closed by peer"):
+            await session.wait_for_frame(0, 1.0)
+
+    @pytest.mark.asyncio
+    async def test_quiet_stream_times_out(self, mocker):
+        session, worker = self._session_with_worker(mocker)
+        worker.seq.return_value = 0
+
+        with pytest.raises(TimeoutError):
+            await session.wait_for_frame(0, 0.05)
+
+    @pytest.mark.asyncio
+    async def test_no_worker_times_out(self, mocker):
+        import u2mcp.core.scrcpy_session as mod
+
+        session = mod.ScrcpySession("serial", None)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
+
+        with pytest.raises(TimeoutError):
+            await session.wait_for_frame(0, 0.05)

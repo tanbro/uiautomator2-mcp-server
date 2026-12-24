@@ -90,3 +90,11 @@ typing = [
     "types-retry",
     "types-simplejson",
 ]
+
+[tool.ty.src]
+# repo-automation scripts run outside the package env; ty cannot resolve
+# their imports (e.g. `packaging` in check-release-tag.py)
+exclude = [".github", "scripts", "examples"]
+
+[tool.mypy]
+exclude = '(^|/)(\.github|scripts|examples)/'

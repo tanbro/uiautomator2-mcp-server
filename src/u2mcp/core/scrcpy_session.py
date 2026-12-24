@@ -321,6 +321,11 @@ class _VideoWorker:
         """Why the thread stopped, or None while it is running clean."""
         return self._error
 
+    def seq(self) -> int:
+        """Current frame sequence number (no frame copy — cheap to poll)."""
+        with self._lock:
+            return self._frame_seq
+
     def snapshot(self) -> tuple[int, np.ndarray | None]:
         """Return ``(frame_seq, copy of latest BGR frame or None)``."""
         with self._lock:
@@ -468,12 +473,11 @@ class ScrcpySession:
     def serial(self) -> str:
         return self._serial
 
-    @property
-    def frame_seq(self) -> int:
-        """Monotonic sequence number of the latest decoded frame."""
+    def _baseline(self) -> int:
+        """Current frame seq, sampled internally before a control send."""
         if self._worker is None:
             return 0
-        return self._worker.snapshot()[0]
+        return self._worker.seq()
 
     @property
     def video_meta(self) -> _VideoMeta | None:
@@ -481,12 +485,6 @@ class ScrcpySession:
         if self._worker is None:
             return None
         return self._worker.snapshot_meta()
-
-    def get_latest_bgr(self) -> np.ndarray | None:
-        """Return a copy of the latest decoded BGR frame, or None before the first frame."""
-        if self._worker is None:
-            return None
-        return self._worker.snapshot()[1]
 
     def is_alive(self) -> bool:
         return not self._closed and self._worker is not None and self._worker.is_running() and self._control_sock is not None
@@ -498,21 +496,29 @@ class ScrcpySession:
             return None
         return self._worker.error()
 
-    async def wait_for_frame(self, after_seq: int, timeout: float) -> int:
-        """Wait until a frame newer than ``after_seq`` is decoded; return its seq.
+    async def wait_for_frame(self, after_seq: int, timeout: float) -> tuple[int, np.ndarray]:
+        """Wait for a frame newer than ``after_seq``; return ``(seq, BGR frame)``.
 
-        Lightweight bridge from the worker thread to the event loop: ~5ms
-        polling of the worker snapshot — negligible CPU against a 33ms frame
-        interval, and precision loss the sampler never notices.
+        The single video bridge the sampler needs: the action methods hand
+        back a baseline seq, and repeated ``wait_for_frame`` calls walk the
+        window frame by frame (``seq`` advances only on successful decode, so
+        a returned frame always exists). Polling reads the worker's cheap
+        ``seq()``; the frame copy happens once, on a hit.
         """
         deadline = time.monotonic() + timeout
         while True:
             worker = self._worker
-            if worker is not None and worker.error() is not None:
-                raise ScrcpyError(f"scrcpy session for {self._serial!r} died while waiting for a frame: {worker.error()}")
-            seq = self.frame_seq
-            if seq > after_seq:
-                return seq
+            if worker is None:
+                # not started / already closed: a quiet stream, fall to timeout
+                pass
+            else:
+                if worker.error() is not None:
+                    raise ScrcpyError(f"scrcpy session for {self._serial!r} died while waiting for a frame: {worker.error()}")
+                seq = worker.seq()
+                if seq > after_seq:
+                    got, frame = worker.snapshot()
+                    assert got >= seq and frame is not None  # seq only advances on a decoded frame
+                    return got, frame
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError(f"no frame newer than {after_seq} within {timeout}s on device {self._serial!r}")
@@ -663,12 +669,12 @@ class ScrcpySession:
         the control stream sequentially, so pipelining is wire-safe and saves
         one thread hop plus one lock acquisition per tap.
 
-        Returns the frame baseline: the ``frame_seq`` sampled immediately
+        Returns the frame baseline: the sequence number sampled immediately
         before the send, so callers observe frames newer than it as effects
         of this tap (the pre/post ordering is the method's contract, not the
         caller's responsibility).
         """
-        baseline = self.frame_seq
+        baseline = self._baseline()
         down = encode_inject_touch(ACTION_DOWN, pointer_id=-1, x=x, y=y, screen_width=screen_width, screen_height=screen_height)
         up = encode_inject_touch(ACTION_UP, pointer_id=-1, x=x, y=y, screen_width=screen_width, screen_height=screen_height)
         await self.send_control(down + up)
@@ -679,7 +685,7 @@ class ScrcpySession:
 
         Returns the frame baseline sampled before the send (see :meth:`tap`).
         """
-        baseline = self.frame_seq
+        baseline = self._baseline()
         down = encode_inject_keycode(ACTION_DOWN, keycode, meta_state=meta_state)
         up = encode_inject_keycode(ACTION_UP, keycode, meta_state=meta_state)
         await self.send_control(down + up)
@@ -690,7 +696,7 @@ class ScrcpySession:
 
         Returns the frame baseline sampled before the send (see :meth:`tap`).
         """
-        baseline = self.frame_seq
+        baseline = self._baseline()
         await self.send_control(encode_set_display_power(on))
         return baseline
 
