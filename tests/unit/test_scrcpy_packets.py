@@ -1,0 +1,113 @@
+"""Byte-exact tests for the scrcpy-server v3.1 control wire format.
+
+Expected byte layouts are derived from scrcpy v3.1 sources:
+- server/src/main/java/com/genymobile/scrcpy/control/ControlMessageReader.java
+- server/src/main/java/com/genymobile/scrcpy/device/Streamer.java
+- app/src/control_msg.c (write_position, u16 fixed-point pressure)
+"""
+
+import struct
+
+import pytest
+
+from u2mcp.core.scrcpy_session import (
+    ACTION_DOWN,
+    ACTION_UP,
+    PACKET_FLAG_KEY_FRAME,
+    ScrcpyError,
+    encode_back_or_screen_on,
+    encode_inject_keycode,
+    encode_inject_text,
+    encode_inject_touch,
+    encode_set_display_power,
+    parse_frame_meta,
+)
+
+
+class TestInjectKeycode:
+    def test_keycode_down_is_14_bytes_big_endian(self):
+        # type(0) action(0) keycode=KEYCODE_BACK(4) repeat(0) metaState(0)
+        expected = b"\x00" + b"\x00" + struct.pack(">i", 4) + b"\x00\x00\x00\x00" + b"\x00\x00\x00\x00"
+        assert encode_inject_keycode(ACTION_DOWN, 4) == expected
+
+    def test_keycode_up_with_repeat_and_meta_state(self):
+        buf = encode_inject_keycode(ACTION_UP, 26, repeat=3, meta_state=1)
+        assert buf == struct.pack(">BBiii", 0, 1, 26, 3, 1)
+        assert len(buf) == 14
+
+    def test_keycodes_are_i32_big_endian(self):
+        # keycode 66 (ENTER): bytes 0x00 0x00 0x00 0x42 at offset 2
+        buf = encode_inject_keycode(ACTION_DOWN, 66)
+        assert struct.unpack(">i", buf[2:6])[0] == 66
+        assert buf[2:6] == b"\x00\x00\x00\x42"
+
+
+class TestInjectTouch:
+    def test_touch_down_full_layout_is_32_bytes(self):
+        buf = encode_inject_touch(
+            ACTION_DOWN, pointer_id=-1, x=540, y=1200, screen_width=1080, screen_height=2400, pressure=1.0
+        )
+        assert len(buf) == 32
+        assert buf[0] == 2  # TYPE_INJECT_TOUCH_EVENT
+        assert buf[1] == 0  # ACTION_DOWN
+        assert struct.unpack(">q", buf[2:10])[0] == -1  # pointer id i64
+        assert struct.unpack(">i", buf[10:14])[0] == 540
+        assert struct.unpack(">i", buf[14:18])[0] == 1200
+        assert struct.unpack(">H", buf[18:20])[0] == 1080
+        assert struct.unpack(">H", buf[20:22])[0] == 2400
+        assert struct.unpack(">H", buf[22:24])[0] == 0xFFFF  # pressure 1.0
+        assert struct.unpack(">i", buf[24:28])[0] == 0  # action_button
+        assert struct.unpack(">i", buf[28:32])[0] == 0  # buttons
+
+    def test_pressure_u16_fixed_point(self):
+        # 0.5 -> 0x8000; 0.0 -> 0; values above 1.0 clamp to 0xFFFF
+        assert struct.unpack(">H", encode_inject_touch(0, 0, 0, 0, 100, 200, pressure=0.5)[22:24])[0] == 0x8000
+        assert struct.unpack(">H", encode_inject_touch(0, 0, 0, 0, 100, 200, pressure=0.0)[22:24])[0] == 0x0000
+        assert struct.unpack(">H", encode_inject_touch(0, 0, 0, 0, 100, 200, pressure=2.0)[22:24])[0] == 0xFFFF
+
+    def test_touch_up_action_code(self):
+        buf = encode_inject_touch(ACTION_UP, pointer_id=1, x=1, y=2, screen_width=3, screen_height=4, pressure=0.0)
+        assert buf[1] == 1
+
+
+class TestOtherMessages:
+    def test_set_display_power_layout(self):
+        assert encode_set_display_power(True) == b"\x0a\x01"
+        assert encode_set_display_power(False) == b"\x0a\x00"
+
+    def test_back_or_screen_on_layout(self):
+        assert encode_back_or_screen_on(0) == b"\x04\x00"
+        assert encode_back_or_screen_on(1) == b"\x04\x01"
+
+    def test_inject_text_layout(self):
+        buf = encode_inject_text("hi")
+        assert buf[:1] == b"\x01"
+        assert struct.unpack(">I", buf[1:5])[0] == 2
+        assert buf[5:] == b"hi"
+
+    def test_inject_text_length_is_byte_length_not_char_length(self):
+        buf = encode_inject_text("好")  # one char, three bytes utf-8
+        assert struct.unpack(">I", buf[1:5])[0] == 3
+
+    def test_inject_text_rejects_over_300_bytes(self):
+        with pytest.raises(ValueError):
+            encode_inject_text("x" * 301)
+
+
+class TestFrameMeta:
+    def test_parse_plain_frame(self):
+        pts, size, is_config, is_key = parse_frame_meta(struct.pack(">qI", 12345, 4096))
+        assert (pts, size, is_config, is_key) == (12345, 4096, False, False)
+
+    def test_parse_config_packet_flag(self):
+        # PACKET_FLAG_CONFIG is bit 63, i.e. negative when read as signed i64
+        pts, _size, is_config, is_key = parse_frame_meta(struct.pack(">qI", -(1 << 63), 16))
+        assert pts == -(1 << 63) and is_config and not is_key
+
+    def test_parse_key_frame_flag(self):
+        _, _, is_config, is_key = parse_frame_meta(struct.pack(">qI", PACKET_FLAG_KEY_FRAME | 7, 8))
+        assert not is_config and is_key
+
+    def test_rejects_wrong_length(self):
+        with pytest.raises(ScrcpyError):
+            parse_frame_meta(b"\x00" * 11)
