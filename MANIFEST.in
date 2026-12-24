@@ -1,25 +1,14 @@
-exclude AGENTS.md
-exclude CLAUDE.md
-exclude MANIFEST.in
-exclude README.*.md
-exclude main.py
-exclude server.json
-exclude server.py
+exclude AGENTS.md CLAUDE.md fastmcp.json main.py pytest.ini pyrightconfig.json server.py server.json u2mcp.spec
 exclude uv.lock
+exclude MANIFEST.in
 
-exclude .mypy.ini
-exclude .pre-commit-config.yaml
-exclude .readthedocs.yaml
-exclude .ruff.toml
-
-prune .claude
+exclude .*
 prune .github
-prune skills
-prune assets
-prune htmlcov
+prune .claude
 
-global-exclude .DS_Store
-global-exclude .coverage
-global-exclude coverage.*
-global-exclude *.pyc
-global-exclude __pycache__
+prune assets
+prune skills
+prune docs
+prune src/u2mcp/assets
+
+global-exclude .gitignore .DS_Store
