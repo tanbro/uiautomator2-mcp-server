@@ -125,8 +125,9 @@ class ScrcpyTask(ABC):
       ``run`` and never touches frames.
     - ``on_frame(seq, frame)`` — decoded video frames, dispatched straight
       from the connection thread (zero copy — keep references, not
-      mutations). Default: no-op.
-    - ``finished()`` — declare completion from inside ``on_frame``.
+      mutations). Default: no-op. ``on_audio`` / ``on_message`` reserve the
+      same shape for the audio and inbound-control channels.
+    - ``finished()`` — declare completion from inside a hook.
     """
 
     def __init__(self) -> None:
@@ -157,6 +158,16 @@ class ScrcpyTask(ABC):
 
     def on_frame(self, seq: int, frame: np.ndarray) -> None:
         """Consume one decoded frame (default no-op for control-only tasks)."""
+
+    def on_audio(self, seq: int, packet: bytes) -> None:
+        """Consume one audio packet (default no-op; the audio channel is a
+        future ``_AudioChannel`` following the video channel's template —
+        recording/ASR tools are subclasses that implement this hook)."""
+
+    def on_message(self, message: bytes) -> None:
+        """Consume one inbound device message from the control channel
+        (clipboard changes, UHID output, …; default no-op — outbound control
+        belongs to ``run(ctx)``)."""
 
     def finished(self) -> bool:
         """Whether the task declared itself complete (default: never)."""

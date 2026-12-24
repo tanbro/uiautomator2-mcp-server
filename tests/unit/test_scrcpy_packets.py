@@ -129,8 +129,8 @@ class TestServerJarResolution:
             assert SERVER_ASSET_NAME in str(jar)
 
 
-class TestVideoWorker:
-    """The worker thread is synchronously testable: feed a socketpair, assert state."""
+class TestVideoChannel:
+    """The channel thread is synchronously testable: feed a socketpair, assert state."""
 
     HANDSHAKE_OK = b"\x00" + b"\x00" * 64 + struct.pack(">iii", 0x6869_6432, 1080, 2400)
 
@@ -147,16 +147,16 @@ class TestVideoWorker:
         t.start()
         return t
 
-    def _start_worker(self, sock, mocker, deadline_offset=5.0):
+    def _start_channel(self, sock, mocker, deadline_offset=5.0):
         import time
 
-        from u2mcp.core.scrcpy_connection import _VideoWorker
+        from u2mcp.core.scrcpy_connection import _VideoChannel
 
-        worker = _VideoWorker("serial")
+        channel = _VideoChannel("serial")
         # real H.264 decode needs a device-free codec stream; patch to a tiny frame
-        mocker.patch.object(worker, "_decode_payload", side_effect=lambda codec, payload: self._frame())
-        worker.start(sock, time.monotonic() + deadline_offset)
-        return worker
+        mocker.patch.object(channel, "_decode_payload", side_effect=lambda codec, payload: self._frame())
+        channel.start(sock, time.monotonic() + deadline_offset)
+        return channel
 
     @staticmethod
     def _frame():
@@ -179,13 +179,13 @@ class TestVideoWorker:
 
         recv_sock, feed_sock = socket.socketpair()
         try:
-            worker = self._start_worker(recv_sock, mocker)
+            channel = self._start_channel(recv_sock, mocker)
             self._feed(feed_sock, [self.HANDSHAKE_OK])
-            assert self._wait(worker.is_ready)
-            meta = worker.snapshot_meta()
+            assert self._wait(channel.is_ready)
+            meta = channel.snapshot_meta()
             assert meta is not None
             assert (meta.codec_id, meta.width, meta.height) == (0x6869_6432, 1080, 2400)
-            assert worker.error() is None
+            assert channel.error() is None
         finally:
             recv_sock.close()
             feed_sock.close()
@@ -196,13 +196,13 @@ class TestVideoWorker:
 
         recv_sock, feed_sock = socket.socketpair()
         try:
-            worker = self._start_worker(recv_sock, mocker)
+            channel = self._start_channel(recv_sock, mocker)
             bad = b"\x00" + b"\x00" * 64 + struct.pack(">iii", -1, 0, 0)
             self._feed(feed_sock, [bad])
-            assert self._wait(lambda: worker.error() is not None)
-            error = worker.error()
+            assert self._wait(lambda: channel.error() is not None)
+            error = channel.error()
             assert error is not None and "disabled the video stream" in error
-            assert not worker.is_running()
+            assert not channel.is_running()
         finally:
             recv_sock.close()
             feed_sock.close()
@@ -212,10 +212,10 @@ class TestVideoWorker:
 
         recv_sock, feed_sock = socket.socketpair()
         try:
-            worker = self._start_worker(recv_sock, mocker)
+            channel = self._start_channel(recv_sock, mocker)
             self._feed(feed_sock, [b"\xff"])
-            assert self._wait(lambda: worker.error() is not None)
-            error = worker.error()
+            assert self._wait(lambda: channel.error() is not None)
+            error = channel.error()
             assert error is not None and "bad dummy byte" in error
         finally:
             recv_sock.close()
@@ -226,10 +226,10 @@ class TestVideoWorker:
 
         recv_sock, feed_sock = socket.socketpair()
         try:
-            worker = self._start_worker(recv_sock, mocker)
+            channel = self._start_channel(recv_sock, mocker)
             feed_sock.close()  # peer gone mid-handshake
-            assert self._wait(lambda: worker.error() is not None)
-            error = worker.error()
+            assert self._wait(lambda: channel.error() is not None)
+            error = channel.error()
             assert error is not None and "closed by peer" in error
         finally:
             recv_sock.close()
@@ -240,11 +240,11 @@ class TestVideoWorker:
 
         recv_sock, feed_sock = socket.socketpair()
         try:
-            worker = self._start_worker(recv_sock, mocker)
+            channel = self._start_channel(recv_sock, mocker)
             meta = struct.pack(">qI", 1, 8)
             self._feed(feed_sock, [self.HANDSHAKE_OK, meta, b"\x00" * 8, meta, b"\x00" * 8])
-            assert self._wait(lambda: worker.snapshot()[0] >= 2)
-            seq, frame = worker.snapshot()
+            assert self._wait(lambda: channel.snapshot()[0] >= 2)
+            seq, frame = channel.snapshot()
             assert seq == 2
             assert frame is not None and frame.shape == (2, 2, 3)
         finally:
@@ -256,12 +256,12 @@ class TestVideoWorker:
 
         recv_sock, feed_sock = socket.socketpair()
         try:
-            worker = self._start_worker(recv_sock, mocker)
+            channel = self._start_channel(recv_sock, mocker)
             self._feed(feed_sock, [self.HANDSHAKE_OK])
-            assert self._wait(worker.is_ready)  # thread now blocked in recv on frame meta
-            worker.stop()
-            assert self._wait(lambda: not worker.is_running())
-            assert worker.error() is None  # intentional stop is not an error
+            assert self._wait(channel.is_ready)  # thread now blocked in recv on frame meta
+            channel.stop()
+            assert self._wait(lambda: not channel.is_running())
+            assert channel.error() is None  # intentional stop is not an error
         finally:
             recv_sock.close()
             feed_sock.close()
@@ -290,6 +290,7 @@ class TestScidIsolation:
         connection._spawn_server()
         cmd = adb.open_shell.call_args[0][0]
         assert "scid=305441741" in cmd  # 0x1234ABCD
+        assert "audio=false" in cmd  # audio channel reserved but off by default
 
         video, control = connection._open_channels()
         name = mod.socket_name(connection._scid)
@@ -342,7 +343,7 @@ class TestTapPipelinesBothActions:
             connection._control_sender = mod._ControlSender(send_sock)
 
             baseline = await connection.tap(540, 1200, 1080, 2400)
-            assert baseline == 0  # sampled before the send; no worker → seq 0
+            assert baseline == 0  # sampled before the send; no channel → seq 0
 
             # a single pipe write carrying both inject_touch messages (32B each)
             recv_sock.settimeout(1)
@@ -362,43 +363,43 @@ class TestWaitForFrame:
     """wait_for_frame is the single video bridge: poll seq cheaply, copy once."""
 
     @staticmethod
-    def _connection_with_worker(mocker):
+    def _connection_with_channel(mocker):
         import u2mcp.core.scrcpy_connection as mod
 
         connection = mod.ScrcpyConnection("serial", None)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
-        worker = mocker.MagicMock()
-        worker.error.return_value = None
-        connection._worker = worker
-        return connection, worker
+        channel = mocker.MagicMock()
+        channel.error.return_value = None
+        connection._video_channel = channel
+        return connection, channel
 
     @pytest.mark.asyncio
     async def test_returns_seq_and_frame_once_seq_advances(self, mocker):
         import numpy as np
 
-        connection, worker = self._connection_with_worker(mocker)
-        worker.seq.side_effect = [0, 3]  # first poll: nothing; second poll: hit
+        connection, channel = self._connection_with_channel(mocker)
+        channel.seq.side_effect = [0, 3]  # first poll: nothing; second poll: hit
         frame = np.zeros((2, 2, 3), dtype=np.uint8)
-        worker.snapshot.return_value = (3, frame)
+        channel.snapshot.return_value = (3, frame)
 
         got, out = await connection.wait_for_frame(0, 1.0)
         assert got == 3
         assert out is frame
-        worker.snapshot.assert_called_once()  # frame copied once, on the hit
+        channel.snapshot.assert_called_once()  # frame copied once, on the hit
 
     @pytest.mark.asyncio
     async def test_worker_death_raises_scrcpy_error(self, mocker):
         import u2mcp.core.scrcpy_connection as mod
 
-        connection, worker = self._connection_with_worker(mocker)
-        worker.error.return_value = "ScrcpyError: video socket closed by peer"
+        connection, channel = self._connection_with_channel(mocker)
+        channel.error.return_value = "ScrcpyError: video socket closed by peer"
 
         with pytest.raises(mod.ScrcpyError, match="closed by peer"):
             await connection.wait_for_frame(0, 1.0)
 
     @pytest.mark.asyncio
     async def test_quiet_stream_times_out(self, mocker):
-        connection, worker = self._connection_with_worker(mocker)
-        worker.seq.return_value = 0
+        connection, channel = self._connection_with_channel(mocker)
+        channel.seq.return_value = 0
 
         with pytest.raises(TimeoutError):
             await connection.wait_for_frame(0, 0.05)

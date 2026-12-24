@@ -5,22 +5,22 @@ then talks to it over two adb-transported sockets. The split is **by channel,
 not by thread** (ADR-0001):
 
 - video channel (bulk, self-paced H.264 stream): owned WHOLESALE by one
-  dedicated blocking thread per connection (`_VideoWorker`, pure stdlib — it
-  must never import anyio). The worker owns the video socket lifecycle from
+  dedicated blocking thread per connection (`_VideoChannel`, pure stdlib — it
+  must never import anyio). The channel owns the video socket lifecycle from
   handoff to death, including the video-side handshake and PyAV decoding.
   Pacing needs no queue: a slow decoder simply reads slower and the server
   is backpressured by TCP.
 - control channel (discrete, latency-sensitive): one blocking socket behind
-  a thread-safe ``_ControlSender`` — the async facade hops to a worker
+  a thread-safe ``_ControlSender`` — the async facade hops to a channel
   thread for sends, tasks use the same sender synchronously via
   :class:`~u2mcp.core.scrcpy_tasks.TaskContext`, and one ``threading.Lock``
   serializes both onto the wire. Its only async recv is the 1-byte
   handshake dummy via `recv_exact`.
 
 Ownership boundary: everything BEFORE the video socket is handed to the
-worker is provisioning (`_ensure_server_jar`, `_spawn_server`,
+channel is provisioning (`_ensure_server_jar`, `_spawn_server`,
 `_open_channels`) and belongs to `ScrcpyConnection.start()`, run via
-`anyio.to_thread` (adbutils has no async API). The worker's ownership starts
+`anyio.to_thread` (adbutils has no async API). The channel's ownership starts
 at socket handoff and ends when the thread closes its own socket.
 
 The binary encoders are pure functions mirroring the wire format of
@@ -243,7 +243,7 @@ class _ControlSender:
 
     The control socket runs in bounded-blocking mode (a stall is an error,
     not a way of life): ``sendall`` on a timeout socket raises instead of
-    hanging. The async facade hops to a worker thread for its sends; tasks
+    hanging. The async facade hops to a channel thread for its sends; tasks
     call the same object synchronously from ``run(ctx)`` — the lock makes
     both paths wire-sequential, so messages can never interleave.
     """
@@ -261,7 +261,7 @@ class _ControlSender:
                 raise ScrcpyError(f"control socket send failed: {e}") from e
 
 
-# --- video worker (pure stdlib; owns the video socket from handoff to death) ----
+# --- video channel (pure stdlib; owns the video socket from handoff to death) ----
 
 
 @dataclass
@@ -271,8 +271,14 @@ class _VideoMeta:
     height: int
 
 
-class _VideoWorker:
-    """Dedicated blocking thread owning the video channel of one session.
+class _VideoChannel:
+    """The Connection's video channel, implemented as one blocking thread.
+
+    Sibling of ``_ControlSender`` (the control channel): ``ScrcpyConnection``
+    owns channels; this class IS the video one. Future bulk-stream channels
+    (e.g. ``_AudioChannel``) follow the same template — socket-owning thread,
+    terminal handshake, self-pacing loop, dispatch to the matching task hook,
+    same close/shutdown discipline.
 
     Pure stdlib by contract (``threading`` + blocking sockets): never import
     anyio here. The thread performs the video-side handshake, then runs a
@@ -302,7 +308,7 @@ class _VideoWorker:
     # -- control surface (sync, called from the façade) -------------------------
 
     def start(self, video_sock: socket.socket, deadline: float) -> None:
-        """Spawn the worker thread; it takes ownership of ``video_sock``."""
+        """Spawn the channel thread; it takes ownership of ``video_sock``."""
         self._sock = video_sock
         self._deadline = deadline
         self._thread = threading.Thread(target=self._run, name=f"scrcpy-video-{self._serial}", daemon=True)
@@ -360,7 +366,7 @@ class _VideoWorker:
         """Activate a task; decoded frames are dispatched to it until done."""
         with self._task_guard:
             if self._stop_flag or not self.is_running():
-                raise ScrcpyError(f"scrcpy video worker for {self._serial!r} is not running")
+                raise ScrcpyError(f"scrcpy video channel for {self._serial!r} is not running")
             if self._active_task is not None:
                 raise ScrcpyError(f"a video task is already active on {self._serial!r}")
             task.start(deadline)
@@ -429,7 +435,7 @@ class _VideoWorker:
         received = 0
         while received < size:
             if self._stop_flag:
-                raise ScrcpyError("video worker stopped")
+                raise ScrcpyError("video channel stopped")
             remaining = self._deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError("video handshake timed out")
@@ -511,6 +517,7 @@ class ScrcpyConnection:
         max_size: int = 0,
         max_fps: int = 30,
         video_bit_rate: int = 8_000_000,
+        audio: bool = False,
         connect_timeout: float = 15.0,
     ) -> None:
         self._serial = serial
@@ -519,10 +526,13 @@ class ScrcpyConnection:
         self._max_size = max_size
         self._max_fps = max_fps
         self._video_bit_rate = video_bit_rate
+        # reserved for the future audio channel; no audio decode pipeline
+        # exists yet — enabling it only lets the server emit the stream
+        self._audio = audio
         self._connect_timeout = connect_timeout
 
         self._task_lock = Lock()  # single active task per connection; callers queue here
-        self._worker: _VideoWorker | None = None
+        self._video_channel: _VideoChannel | None = None
         self._control_sock: socket.socket | None = None
         self._control_sender: _ControlSender | None = None
         self._server_proc_conn: adbutils.AdbConnection | None = None  # adb shell running app_process
@@ -536,26 +546,31 @@ class ScrcpyConnection:
 
     def _baseline(self) -> int:
         """Current frame seq, sampled internally before a control send."""
-        if self._worker is None:
+        if self._video_channel is None:
             return 0
-        return self._worker.seq()
+        return self._video_channel.seq()
 
     @property
     def video_meta(self) -> _VideoMeta | None:
         """Codec id and stream dimensions, available once the handshake is done."""
-        if self._worker is None:
+        if self._video_channel is None:
             return None
-        return self._worker.snapshot_meta()
+        return self._video_channel.snapshot_meta()
 
     def is_alive(self) -> bool:
-        return not self._closed and self._worker is not None and self._worker.is_running() and self._control_sock is not None
+        return (
+            not self._closed
+            and self._video_channel is not None
+            and self._video_channel.is_running()
+            and self._control_sock is not None
+        )
 
     @property
     def dead_reason(self) -> str | None:
-        """Why the video worker stopped, or None if it is running."""
-        if self._worker is None:
+        """Why the video channel stopped, or None if it is running."""
+        if self._video_channel is None:
             return None
-        return self._worker.error()
+        return self._video_channel.error()
 
     async def wait_for_frame(self, after_seq: int, timeout: float) -> tuple[int, np.ndarray]:
         """Wait for a frame newer than ``after_seq``; return ``(seq, BGR frame)``.
@@ -563,23 +578,23 @@ class ScrcpyConnection:
         The single video bridge the sampler needs: the action methods hand
         back a baseline seq, and repeated ``wait_for_frame`` calls walk the
         window frame by frame (``seq`` advances only on successful decode, so
-        a returned frame always exists). Polling reads the worker's cheap
+        a returned frame always exists). Polling reads the channel's cheap
         ``seq()``; the frame copy happens once, on a hit.
         """
         deadline = time.monotonic() + timeout
         while True:
-            worker = self._worker
-            if worker is None:
+            channel = self._video_channel
+            if channel is None:
                 # not started / already closed: a quiet stream, fall to timeout
                 pass
             else:
-                if worker.error() is not None:
+                if channel.error() is not None:
                     raise ScrcpyError(
-                        f"scrcpy connection for {self._serial!r} died while waiting for a frame: {worker.error()}"
+                        f"scrcpy connection for {self._serial!r} died while waiting for a frame: {channel.error()}"
                     )
-                seq = worker.seq()
+                seq = channel.seq()
                 if seq > after_seq:
-                    got, frame = worker.snapshot()
+                    got, frame = channel.snapshot()
                     assert got >= seq and frame is not None  # seq only advances on a decoded frame
                     return got, frame
             remaining = deadline - time.monotonic()
@@ -599,11 +614,11 @@ class ScrcpyConnection:
         per-connection task lock.
         """
         async with self._task_lock:
-            worker = self._worker
-            if worker is None or not self.is_alive():
+            channel = self._video_channel
+            if channel is None or not self.is_alive():
                 raise ScrcpyError(f"scrcpy connection for {self._serial!r} is not running")
             deadline = time.monotonic() + timeout
-            worker.submit_task(task, deadline)
+            channel.submit_task(task, deadline)
             try:
                 try:
                     # control phase off the event loop: it shares the
@@ -612,28 +627,30 @@ class ScrcpyConnection:
                 except Exception as e:  # noqa: BLE001 - a failed control phase is a task failure, not a crash
                     task.fail(e)
                 while True:
-                    if worker.error() is not None:
-                        raise ScrcpyError(f"scrcpy connection for {self._serial!r} died while running a task: {worker.error()}")
+                    if channel.error() is not None:
+                        raise ScrcpyError(
+                            f"scrcpy connection for {self._serial!r} died while running a task: {channel.error()}"
+                        )
                     if task.done():
                         return task.result()
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
-                        worker.cancel_task()
+                        channel.cancel_task()
                         raise TimeoutError(f"scrcpy task did not finish within {timeout}s on device {self._serial!r}")
                     await anyio.sleep(min(0.005, remaining))
             finally:
                 # never leave a stale task blocking the next submit
-                worker.cancel_task()
+                channel.cancel_task()
 
     def _task_context(self) -> TaskContext:
         """Build the TaskContext for the task being run (caller holds ``_task_lock``)."""
         sender = self._control_sender
         if sender is None:
             raise ScrcpyError(f"scrcpy connection for {self._serial!r} has no control channel")
-        worker = self._worker
+        channel = self._video_channel
         return TaskContext(
             control=sender,
-            baseline_fn=lambda: worker.seq() if worker is not None else 0,
+            baseline_fn=lambda: channel.seq() if channel is not None else 0,
             video_size_fn=self._video_size,
         )
 
@@ -671,18 +688,18 @@ class ScrcpyConnection:
                 continue
             break
 
-        # --- stream: hand the video socket to the worker thread --------------
+        # --- stream: hand the video socket to the channel thread --------------
         # the video handshake inside the thread is terminal: the server has
         # already paired this video/control connection pair and consumed its
         # dummy bytes, so a failed or timed-out handshake leaves the wire
         # desynced — never retry it
-        worker = _VideoWorker(self._serial)
-        self._worker = worker
-        worker.start(video_sock, deadline)
+        channel = _VideoChannel(self._serial)
+        self._video_channel = channel
+        channel.start(video_sock, deadline)
         try:
             with anyio.move_on_after(max(0.0, deadline - time.monotonic())) as scope:
-                while not worker.is_ready():
-                    error = worker.error()
+                while not channel.is_ready():
+                    error = channel.error()
                     if error is not None:
                         raise ScrcpyError(error)
                     await anyio.sleep(0.005)
@@ -693,10 +710,10 @@ class ScrcpyConnection:
             if scope.cancelled_caught:
                 raise TimeoutError("scrcpy handshake timed out")
         except (ScrcpyError, TimeoutError) as e:
-            worker.stop()
+            channel.stop()
             control_sock.close()
             self._kill_server()
-            self._worker = None
+            self._video_channel = None
             raise ScrcpyError(f"scrcpy handshake failed on device {self._serial!r}: {e}") from e
 
         self._control_sock = control_sock
@@ -722,7 +739,7 @@ class ScrcpyConnection:
         except BaseException:
             video_sock.close()
             raise
-        # nonblocking from birth: the worker re-enables bounded blocking on
+        # nonblocking from birth: the channel re-enables bounded blocking on
         # the video socket; recv_exact/sendall need the control one nonblocking
         video_sock.setblocking(False)
         control_sock.setblocking(False)
@@ -736,7 +753,7 @@ class ScrcpyConnection:
             f"max_fps={self._max_fps}",
             f"video_bit_rate={self._video_bit_rate}",
             "video=true",
-            "audio=false",
+            f"audio={str(self._audio).lower()}",
             "control=true",
             "tunnel_forward=true",
             "send_dummy_byte=true",
@@ -825,14 +842,14 @@ class ScrcpyConnection:
     # -- teardown --------------------------------------------------------------
 
     def close(self) -> None:
-        """Tear down the control socket, the worker thread and the on-device server."""
+        """Tear down the control socket, the channel thread and the on-device server."""
         self._closed = True
         self._control_sock = None
         self._control_sender = None
-        if self._worker is not None:
-            # flags + shutdown only; the worker thread closes its own fd
-            self._worker.stop()
-            self._worker = None
+        if self._video_channel is not None:
+            # flags + shutdown only; the channel thread closes its own fd
+            self._video_channel.stop()
+            self._video_channel = None
         self._kill_server()
 
 

@@ -34,12 +34,14 @@ CI 与打包：static-check job 以 `uv sync --dev --extra vision` 安装可选�
 
 单设备双通道管理，每 serial 至多一个实例（按 serial 注册表 + 每 serial 一把 `anyio.Lock`，registry 用 threading.Lock 只护字典、绝不横跨建连）。公共 API 为 async（AnyIO）。**按通道分界，不按线程分界**：
 
-- **video 通道整体进一个专用 native thread**（见下 `_VideoWorker`），它是持续批量流，收流速率由解码速率经 TCP 反压自然调节；
+- **video 通道整体进一个专用 native thread**（见下 `_VideoChannel`），它是持续批量流，收流速率由解码速率经 TCP 反压自然调节；
 - **control 通道收敛到一个线程安全的 `_ControlSender`**（有限阻塞模式 socket + 一把 `threading.Lock`）：async 门面的发送经 `to_thread` 落到同一 sender，task 的 `run(ctx)` 同步调用同一 sender——两条路径在同一把锁下 wire 级串行，消息绝不交错。握手残余的 async 读只有 control dummy 的 1 字节 `recv_exact`（非阻塞 + `wait_readable`）；此后 control socket 转为有限阻塞（超时即报错，不为假想的并发把 control 写复杂化）。
 
 adbutils 传输操作（push/spawn/建连）无异步对应物，走 `to_thread.run_sync`；PyAV 解码是 CPU 密集 C 调用（FFmpeg `nogil` 段），随 video 线程执行。建连阶段可在 `connect_timeout` 内重试；**握手为终态**——server 已按对配对通道并消费 dummy 字节，握手失败/超时一律杀掉 server 进程并抛错，绝不重试（避免 wire 失步）。
 
-**`_VideoWorker`（纯 stdlib，内部缝，不进 `__all__`）**：自维护 native thread，不 import anyio（硬性纪律）。线程内完成 video socket 全生命周期：dummy/64B 设备名/12B codec 元的握手 → 阻塞 `recv` 循环（frame meta → payload → PyAV 解码）→ `threading.Lock` 下写 `_latest_bgr` 与单调递增 `_frame_seq`（仅在解码成功时推进）。对外只暴露同步的内部控制交互面：`snapshot()`（锁内拷贝 `(frame_seq, ndarray|None)`）、`error` / `dead_reason` / `is_running`、经 `queue.Queue` 的 start/stop 互控。不用 `os.pipe`——stop 的解除阻塞靠 socket `shutdown()`，命令投递 `Queue` 天然线程安全。
+**`_VideoChannel`（纯 stdlib，内部缝，不进 `__all__`）**：Connection 是**通道管理器**——video 通道即 `_VideoChannel`，control 通道即 `_ControlSender`，二者平行。`_VideoChannel` 自维护 native thread，不 import anyio（硬性纪律）。线程内完成 video socket 全生命周期：dummy/64B 设备名/12B codec 元的握手 → 阻塞 `recv` 循环（frame meta → payload → PyAV 解码）→ `threading.Lock` 下写 `_latest_bgr` 与单调递增 `_frame_seq`（仅在解码成功时推进）。对外只暴露同步的内部控制交互面：`snapshot()`（锁内拷贝 `(frame_seq, ndarray|None)`）、`error` / `dead_reason` / `is_running`、经 `queue.Queue` 的 start/stop 互控。不用 `os.pipe`——stop 的解除阻塞靠 socket `shutdown()`，命令投递 `Queue` 天然线程安全。
+
+**通道模板（未来通道照抄，今天不实现）**：每条批量流通道 = socket 拥有型阻塞线程（握手终态、自 pace 反压、向 task 的对应钩子逐包派发、Windows close/shutdown 纪律全部适用）。audio 通道到来时即 `_AudioChannel` 与 `_VideoChannel` 平行（OPUS/AAC 解码、`audio_source` 选项、向 `on_audio` 派发），到第二个通道实现真实出现时再评估是否抽公共基类——**今天不抽**（video 静止屏幕零发包、audio 恒定码流，idle 模型与帧格式均不同，提前抽象多半抽错）。供给侧已参数化：spawn 选项 `audio` 由构造参数传入（默认 `false`，行为不变）。
 
 **纪律清单**：
 
@@ -57,13 +59,13 @@ adbutils 传输操作（push/spawn/建连）无异步对应物，走 `to_thread.
 - **竞态规避契约（PR 2 实现处）**：`tap` / `press_key` / `set_screen_power` 返回发包前采样的 `_frame_seq` 作为 baseline——时序约束（先读后发）由接口自身消解，调用方不可能用错。sampler 用 baseline 之后的首帧作窗口起点。
 - **测试面**：worker 的视频路径全部同步可测——测试线程喂 `socketpair` 字节、经队列发命令、断言 `snapshot()` / `error`；无 event loop、无协程时序。握手失败、流禁用（`codec_id < 0`）、EOF、坏帧头均为对 `worker.error` 的同步断言。
 - 断连恢复：video 读异常（worker 线程退出并记录 `dead_reason`）或 control 发送失败均使 connection 失效，下次 `get_scrcpy_connection()` 调用重建。
-- 生命周期：scrcpy 编码端只在屏幕内容变化时产帧，静止画面零解码零唤醒，idle 成本仅是一条休眠连接 + 解码器内存。**PR 3 接入工具时**再实现引用计数与空闲超时自动关闭；当前由 registry 显式 `close_*` 管理。
+- 生命周期：scrcpy 编码端只在屏幕内容变化时产帧，静止画面零解码零唤醒，idle 成本仅是一条休眠连接 + 解码器内存。**注意：audio 通道一旦开启此推论失效**——音频是恒定码流，解码线程持续运转，开 audio 的连接必须有引用计数/空闲超时兜底（PR 3 输入）。**PR 3 接入工具时**再实现引用计数与空闲超时自动关闭；当前由 registry 显式 `close_*` 管理。
 - server 版本校验：当前版本由命令行参数单向钉死（jar 资产与 `SCRCPY_SERVER_VERSION` 同源）；握手后的双向版本校验作为 PR 2 增强项。
 - 性能基准（PR 2 验收，`slow` 标记）：合成 1080p H.264 码流（或真机 payload 回放）实测 `_decode_payload` 每帧耗时与 GIL 占空比，把"30 fps 跟得上"（估算单核利用率 10–25%、GIL 占空比 <1%）变成仓库里的数字。若将来 4K/60fps 不足，解法是 FFmpeg 多线程解码参数（PyAV `thread_count`），不是跨进程。
 
 ### Connection / Task 分层（PR 2 实施设计）
 
-PR 1 落地了 Connection 内核（`_VideoWorker` 线程 + 门面）。PR 2 在其上引入**抽象 Task 层**：Connection 固化不变，每个具体 MCP 能力实现为处理解码后视频流的 Task 子类——**新功能 = 扩 Task 类型，Connection 一行不动**。
+PR 1 落地了 Connection 内核（`_VideoChannel` 线程 + 门面）。PR 2 在其上引入**抽象 Task 层**：Connection 固化不变，每个具体 MCP 能力实现为处理解码后视频流的 Task 子类——**新功能 = 扩 Task 类型，Connection 一行不动**。
 
 #### 分层与归属
 
@@ -80,7 +82,7 @@ flowchart TB
         F3["供给编排 / registry / 生命周期卫生"]
         F4["control: tap / press_key / set_screen_power（经 _ControlSender，返回 baseline）"]
     end
-    subgraph conn["Connection —— _VideoWorker 线程（固化，长活 = 与 server 的连接期）"]
+    subgraph conn["Connection —— _VideoChannel 线程（固化，长活 = 与 server 的连接期）"]
         C1["常驻循环：recv 码流 → H.264 解码 → 帧分发"]
         C2["命令队列：start / stop / submit_task（词表随需求扩展）"]
         C3["snapshot：最新帧 + frame_seq（无任务时的最小原语）"]
@@ -107,7 +109,9 @@ class ScrcpyTask(ABC):
     def run(self, ctx: TaskContext) -> None: ...  # 控制相，提交时调一次：ctx.send() 发 control、
                                                   #   ctx.baseline()/video_size() 读流状态；
                                                   #   Control-only 任务在此完成并 _finish
-    def on_frame(self, seq, frame) -> None: ...   # 视频钩子，解码循环直供逐帧；默认 no-op
+    def on_frame(self, seq, frame) -> None: ...   # video 通道入站钩子，解码循环直供逐帧；默认 no-op
+    def on_audio(self, seq, packet) -> None: ...  # audio 通道入站钩子（_AudioChannel 到来时派发）；默认 no-op
+    def on_message(self, message) -> None: ...    # control 通道入站钩子（剪贴板变更等设备消息）；默认 no-op
     def expired(self, now: float) -> bool: ...    # 窗口截止（时间驱动）
     def finished(self) -> bool: ...               # 任务自判完成（如截图命中）
     def result(self) -> TaskResult: ...           # 事件 / WebP 路径 / 状态

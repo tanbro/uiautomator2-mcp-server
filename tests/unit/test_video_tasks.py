@@ -179,32 +179,32 @@ def feed_bytes(sock, chunks):
 
 class TestWorkerDispatch:
     @staticmethod
-    def _worker_with_stream(mocker, tmp_path):
+    def _video_channel_with_stream(mocker, tmp_path):
         import socket
         import time
 
         import u2mcp.core.scrcpy_connection as mod
 
         recv_sock, feed_sock = socket.socketpair()
-        worker = mod._VideoWorker("serial")
-        mocker.patch.object(worker, "_decode_payload", side_effect=lambda codec, payload: frame(50))
-        worker.start(recv_sock, time.monotonic() + 5.0)
+        channel = mod._VideoChannel("serial")
+        mocker.patch.object(channel, "_decode_payload", side_effect=lambda codec, payload: frame(50))
+        channel.start(recv_sock, time.monotonic() + 5.0)
         feed_bytes(feed_sock, [HANDSHAKE_OK])
         end = time.monotonic() + 2.0
-        while time.monotonic() < end and not worker.is_ready():
+        while time.monotonic() < end and not channel.is_ready():
             time.sleep(0.005)
-        assert worker.is_ready()
-        return worker, recv_sock, feed_sock
+        assert channel.is_ready()
+        return channel, recv_sock, feed_sock
 
     def test_frames_are_dispatched_to_the_active_task(self, mocker, tmp_path):
         import struct
         import time
 
-        worker, recv_sock, feed_sock = self._worker_with_stream(mocker, tmp_path)
+        channel, recv_sock, feed_sock = self._video_channel_with_stream(mocker, tmp_path)
         try:
             store = FrameStore("serial", root=tmp_path)
             task = ScreenshotTask(baseline=0, store=store)
-            worker.submit_task(task, deadline=time.monotonic() + 5.0)
+            channel.submit_task(task, deadline=time.monotonic() + 5.0)
             meta = struct.pack(">qI", 1, 8)
             feed_bytes(feed_sock, [meta, b"\x00" * 8, meta, b"\x00" * 8])
             end = time.monotonic() + 2.0
@@ -214,7 +214,7 @@ class TestWorkerDispatch:
             result = task.result()
             assert result.status == "completed"
             assert result.events[0].path is not None
-            worker.cancel_task()  # already retired by dispatch; no-op
+            channel.cancel_task()  # already retired by dispatch; no-op
         finally:
             recv_sock.close()
             feed_sock.close()
@@ -225,17 +225,17 @@ class TestWorkerDispatch:
         import u2mcp.core.scrcpy_connection as mod
         from u2mcp.core.video_tasks import ScreenshotTask as _ST
 
-        worker, recv_sock, feed_sock = self._worker_with_stream(mocker, tmp_path)
+        channel, recv_sock, feed_sock = self._video_channel_with_stream(mocker, tmp_path)
         try:
             store = FrameStore("serial", root=tmp_path)
             first = _ST(baseline=10**9, store=store)  # never satisfied → stays active
-            worker.submit_task(first, deadline=time.monotonic() + 60.0)
+            channel.submit_task(first, deadline=time.monotonic() + 60.0)
             second = _ST(baseline=0, store=store)
             with pytest.raises(mod.ScrcpyError, match="already active"):
-                worker.submit_task(second, deadline=time.monotonic() + 60.0)
-            worker.cancel_task()
+                channel.submit_task(second, deadline=time.monotonic() + 60.0)
+            channel.cancel_task()
             assert first.done() and first.result().status == "expired"
-            worker.cancel_task()  # idempotent
+            channel.cancel_task()  # idempotent
         finally:
             recv_sock.close()
             feed_sock.close()
@@ -243,20 +243,20 @@ class TestWorkerDispatch:
 
 class TestFacadeRunTask:
     @staticmethod
-    def _connection_with_worker(mocker):
+    def _connection_with_channel(mocker):
         import u2mcp.core.scrcpy_connection as mod
 
         connection = mod.ScrcpyConnection("serial", None)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
-        worker = mocker.MagicMock()
-        worker.error.return_value = None
-        connection._worker = worker
-        return connection, worker
+        channel = mocker.MagicMock()
+        channel.error.return_value = None
+        connection._video_channel = channel
+        return connection, channel
 
     @pytest.mark.asyncio
     async def test_returns_result_when_task_finishes(self, mocker, tmp_path):
         from u2mcp.core.video_tasks import SettleProbeTask
 
-        connection, worker = self._connection_with_worker(mocker)
+        connection, channel = self._connection_with_channel(mocker)
         connection._control_sock = mocker.MagicMock()  # is_alive() requires a live control socket
         connection._control_sender = mocker.MagicMock()  # run(ctx) control phase
 
@@ -264,34 +264,34 @@ class TestFacadeRunTask:
             task.start(deadline)
             task._finish(__import__("u2mcp.core.video_tasks", fromlist=["TaskResult"]).TaskResult(status="settled"))
 
-        worker.submit_task.side_effect = submit_effect
+        channel.submit_task.side_effect = submit_effect
         result = await connection.run_task(SettleProbeTask(detector=FakeDetector()), timeout=1.0)
         assert result.status == "settled"
-        worker.cancel_task.assert_called()  # cleanup runs even on success
+        channel.cancel_task.assert_called()  # cleanup runs even on success
 
     @pytest.mark.asyncio
     async def test_timeout_cancels_and_raises(self, mocker, tmp_path):
         from u2mcp.core.video_tasks import SettleProbeTask
 
-        connection, worker = self._connection_with_worker(mocker)
+        connection, channel = self._connection_with_channel(mocker)
         connection._control_sock = mocker.MagicMock()  # is_alive() requires a live control socket
         connection._control_sender = mocker.MagicMock()  # run(ctx) control phase
-        worker.submit_task.side_effect = lambda task, deadline: task.start(deadline)
+        channel.submit_task.side_effect = lambda task, deadline: task.start(deadline)
 
         with pytest.raises(TimeoutError):
             await connection.run_task(SettleProbeTask(detector=FakeDetector(), quiet_frames=10**9), timeout=0.05)
-        worker.cancel_task.assert_called()
+        channel.cancel_task.assert_called()
 
     @pytest.mark.asyncio
     async def test_worker_death_raises_scrcpy_error(self, mocker, tmp_path):
         import u2mcp.core.scrcpy_connection as mod
         from u2mcp.core.video_tasks import SettleProbeTask
 
-        connection, worker = self._connection_with_worker(mocker)
+        connection, channel = self._connection_with_channel(mocker)
         connection._control_sock = mocker.MagicMock()  # is_alive() requires a live control socket
         connection._control_sender = mocker.MagicMock()  # run(ctx) control phase
-        worker.submit_task.side_effect = lambda task, deadline: task.start(deadline)
-        worker.error.return_value = "OSError: video socket closed by peer"
+        channel.submit_task.side_effect = lambda task, deadline: task.start(deadline)
+        channel.error.return_value = "OSError: video socket closed by peer"
 
         with pytest.raises(mod.ScrcpyError, match="closed by peer"):
             await connection.run_task(SettleProbeTask(detector=FakeDetector()), timeout=1.0)
@@ -313,7 +313,7 @@ class TestFacadeRunTask:
 
         recv_sock, send_sock = socket.socketpair()
         try:
-            connection, _worker = self._connection_with_worker(mocker)
+            connection, _channel = self._connection_with_channel(mocker)
             connection._control_sock = send_sock  # is_alive() requires a live control socket
             connection._control_sender = mod._ControlSender(send_sock)
 

@@ -14,18 +14,26 @@ video-screen entry point into the solidified Connection manager over all
 scrcpy channels) is split **by channel, not by thread**:
 
 - **Video channel** (bulk, self-paced H.264 stream): one dedicated native
-  thread per connection, implemented as a pure-stdlib internal `_VideoWorker`
-  (only `threading` + blocking sockets — it must never import anyio). The
-  worker owns the entire video socket lifecycle, including the video-side
-  handshake (dummy byte, 64B device name, 12B codec meta) and the decode
-  loop (PyAV). Its external face is a small synchronous internal interface
-  (`snapshot()`, `seq()`, `error`, `is_running`, `submit_task`). It never
-  appears in `__all__`; tools only ever see the async façade.
+  thread per connection, implemented as a pure-stdlib internal `_VideoChannel`
+  (only `threading` + blocking sockets — it must never import anyio). It is
+  the sibling of the control channel's `_ControlSender`: `ScrcpyConnection`
+  owns channels, and each bulk-stream channel is a socket-owning blocking
+  thread (terminal handshake, self-pacing loop, dispatch to the matching
+  task hook, shared close/shutdown discipline). The channel owns the entire
+  video socket lifecycle, including the video-side handshake (dummy byte,
+  64B device name, 12B codec meta) and the decode loop (PyAV). Its external
+  face is a small synchronous internal interface (`snapshot()`, `seq()`,
+  `error`, `is_running`, `submit_task`). It never appears in `__all__`;
+  tools only ever see the async façade. A future `_AudioChannel` follows
+  the same template; a shared channel base class is deliberately NOT
+  extracted until the second channel exists (audio is a constant-rate
+  stream — its idle model and framing differ from video's change-only
+  emission, so early abstraction would guess wrong).
 - **Control channel** (discrete, latency-sensitive tap/key/power): one
   bounded-blocking socket behind a thread-safe `_ControlSender` — a single
   `threading.Lock` serializes the async façade's sends (via `to_thread`)
-  and task `run(ctx)` sends onto the same wire. **Not** routed through the
-  worker queue (the control socket is not a worker-owned resource; queueing
+  and task `run(ctx)` sends onto the same wire. **Not** routed through a
+  channel command queue (the control socket is not a channel-owned resource; queueing
   adds a GIL-contingent wakeup-latency tail and a result-propagation protocol
   for zero capability).
 

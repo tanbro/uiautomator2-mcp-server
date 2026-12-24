@@ -2,7 +2,7 @@
 
 These are :class:`~u2mcp.core.scrcpy_tasks.ScrcpyTask` subclasses that
 consume the decoded video channel — scene detection, screenshots, settle
-probes. The connection (``core.scrcpy_connection._VideoWorker``) is a fixed
+probes. The connection (``core.scrcpy_connection._VideoChannel``) is a fixed
 manager around physics: socket, recv loop, H.264 decode, frame dispatch;
 everything that *varies* visually lives here. New video capabilities are
 new task subclasses; the connection never changes.
