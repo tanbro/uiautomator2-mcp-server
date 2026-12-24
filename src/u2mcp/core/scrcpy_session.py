@@ -220,7 +220,7 @@ class ScrcpySession:
         self._video_meta: _VideoMeta | None = None
         self._video_sock: socket.socket | None = None
         self._control_sock: socket.socket | None = None
-        self._server_proc_conn = None  # adbutils AdbConnection of the server shell
+        self._server_proc_conn: adbutils.AdbConnection | None = None  # adb shell running app_process
         self._reader_thread: threading.Thread | None = None
         self._closed = False
 
