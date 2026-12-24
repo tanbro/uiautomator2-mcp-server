@@ -17,14 +17,14 @@ import socket
 import struct
 import threading
 import time
+from collections.abc import Generator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 import adbutils
-
-from .. import version
 
 if TYPE_CHECKING:
     import numpy as np  # runtime dep of the optional `vision` extra
@@ -96,12 +96,17 @@ class ScrcpyError(RuntimeError):
     """Raised when a scrcpy-server session cannot be established or used."""
 
 
-def server_jar_path() -> Path:
-    """Resolve the bundled scrcpy-server jar to a filesystem path."""
-    package = version.__package__
-    if package is None:
-        raise RuntimeError("package is None")
-    return cast(Path, resources.as_file(resources.files(package).joinpath("assets", SERVER_ASSET_NAME)))
+@contextmanager
+def server_jar_path() -> Generator[Path]:
+    """Yield the bundled scrcpy-server jar as a real filesystem path.
+
+    ``importlib.resources.as_file`` provides a ``Path`` usable inside the
+    context; when the resource was extracted from e.g. a zip file, exiting
+    the context cleans up the temporary file, so the consumer must finish
+    using the path (e.g. ``adb push``) before leaving the context.
+    """
+    with resources.as_file(resources.files("u2mcp").joinpath("assets", SERVER_ASSET_NAME)) as path:
+        yield path
 
 
 # --- control message encoders (pure functions, byte-exact) ---------------------
@@ -253,7 +258,8 @@ class ScrcpySession:
                 "Install with `uv sync --extra vision` or `uv tool install ... --extra vision`."
             ) from e
 
-        self._adb.push(str(server_jar_path()), REMOTE_JAR_PATH)
+        with server_jar_path() as jar:
+            self._adb.push(str(jar), REMOTE_JAR_PATH)
         self._spawn_server()
 
         deadline = time.monotonic() + self._connect_timeout
