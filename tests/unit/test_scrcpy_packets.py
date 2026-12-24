@@ -130,18 +130,53 @@ class TestServerJarResolution:
 
 
 class TestSendControlDisconnect:
-    def test_failed_send_tears_down_session(self, mocker):
-        from typing import Any, cast
+    @pytest.mark.asyncio
+    async def test_failed_send_tears_down_session(self, mocker):
+        import socket
 
+        import u2mcp.core.scrcpy_session as mod
         from u2mcp.core.scrcpy_session import ScrcpyError, ScrcpySession
 
-        session = ScrcpySession("serial", mocker.MagicMock())
-        control = cast(Any, mocker.MagicMock())
-        control.sendall.side_effect = OSError("broken pipe")
-        session._control_sock = control
+        # Windows loopback does not reliably fail the first send to a closed
+        # peer, so inject the failure at the async IO primitive instead
+        mocker.patch.object(mod, "sendall", side_effect=mod.ScrcpyError("broken pipe"))
+
+        _, sock = socket.socketpair()
+        session = ScrcpySession("serial", None)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
+        session._control_sock = sock
 
         with pytest.raises(ScrcpyError):
-            session.send_control(b"\x00")
+            await session.send_control(b"\x00")
 
         assert session._closed
         assert session._control_sock is None
+        sock.close()
+
+
+class TestTapPipelinesBothActions:
+    @pytest.mark.asyncio
+    async def test_tap_sends_one_64_byte_write(self):
+        import socket
+        import struct
+
+        from u2mcp.core.scrcpy_session import ACTION_DOWN, ACTION_UP, TYPE_INJECT_TOUCH_EVENT, ScrcpySession
+
+        recv_sock, send_sock = socket.socketpair()
+        try:
+            session = ScrcpySession("serial", None)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
+            session._control_sock = send_sock
+
+            await session.tap(540, 1200, 1080, 2400)
+
+            # a single pipe write carrying both inject_touch messages (32B each)
+            recv_sock.settimeout(1)
+            payload = recv_sock.recv(4096)
+        finally:
+            recv_sock.close()
+            send_sock.close()
+        assert len(payload) == 64
+        assert payload[0] == TYPE_INJECT_TOUCH_EVENT
+        assert payload[1] == ACTION_DOWN
+        assert payload[32] == TYPE_INJECT_TOUCH_EVENT
+        assert payload[33] == ACTION_UP
+        assert struct.unpack(">q", payload[34:42])[0] == -1  # pointer id of UP

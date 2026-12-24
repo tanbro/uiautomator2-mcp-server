@@ -9,6 +9,15 @@ then talks to it over two adb-transported sockets:
 
 The binary encoders in this module are pure functions mirroring the wire
 format of scrcpy-server v3.1 exactly (see ``tests/unit/test_scrcpy_packets.py``).
+
+The public API is async (AnyIO). All socket send/recv is wrapped at the
+finest granularity as ``recv_exact`` / ``sendall`` (built on
+``anyio.wait_readable`` / ``wait_writable`` over the
+nonblocking adbutils sockets), and handshake, control sends and the video
+reader task are built on those primitives. Only what has no async
+counterpart goes to a worker thread: adbutils transport calls (push,
+spawn, socket connect) and the pure CPU-bound PyAV decode. The reader
+task is spawned into the global background task group (``background.py``).
 """
 
 from __future__ import annotations
@@ -22,10 +31,14 @@ from importlib import resources
 from typing import TYPE_CHECKING
 
 import adbutils
+import anyio
+from anyio import Lock, to_thread
 
 from .. import version
+from ..background import get_background_task_group
 
 if TYPE_CHECKING:
+    import av
     import numpy as np  # runtime dep of the optional `vision` extra
 
 __all__ = (
@@ -41,6 +54,8 @@ __all__ = (
     "encode_set_display_power",
     "get_scrcpy_session",
     "parse_frame_meta",
+    "recv_exact",
+    "sendall",
 )
 
 # --- wire format constants (scrcpy-server v3.1) -------------------------------
@@ -92,6 +107,48 @@ REMOTE_JAR_PATH = f"/data/local/tmp/u2mcp/{SERVER_ASSET_NAME}"
 
 class ScrcpyError(RuntimeError):
     """Raised when a scrcpy-server session cannot be established or used."""
+
+
+# --- fine-grained async socket IO over nonblocking sockets ----------------------
+
+
+async def recv_exact(sock: socket.socket, size: int) -> bytes:
+    """Receive exactly ``size`` bytes from a nonblocking socket.
+
+    Yields to the event loop via ``anyio.wait_readable`` while the
+    peer has nothing to deliver. Raises ``ScrcpyError`` when the peer closes.
+    """
+    chunks: list[bytes] = []
+    received = 0
+    while received < size:
+        await anyio.wait_readable(sock)
+        try:
+            chunk = sock.recv(size - received)
+        except BlockingIOError:
+            continue  # readiness race; wait again
+        if not chunk:
+            raise ScrcpyError(f"socket closed by peer while receiving ({received}/{size} bytes read)")
+        chunks.append(chunk)
+        received += len(chunk)
+    return b"".join(chunks)
+
+
+async def sendall(sock: socket.socket, data: bytes) -> None:
+    """Send all of ``data`` to a nonblocking socket, yielding while it is full.
+
+    Same error contract as :func:`recv_exact`: transport failures surface
+    as ``ScrcpyError``.
+    """
+    view = memoryview(data)
+    while view:
+        await anyio.wait_writable(sock)
+        try:
+            sent = sock.send(view)
+        except BlockingIOError:
+            continue  # readiness race; wait again
+        except OSError as e:
+            raise ScrcpyError(f"socket send failed: {e}") from e
+        view = view[sent:]
 
 
 # --- control message encoders (pure functions, byte-exact) ---------------------
@@ -192,14 +249,15 @@ class ScrcpySession:
         self._connect_timeout = connect_timeout
 
         self._lock = threading.Lock()
-        self._control_lock = threading.Lock()
+        self._control_lock = Lock()  # serializes control sends across tasks
         self._frame_seq = 0
         self._latest_bgr: np.ndarray | None = None  # ndarray (bgr24), or None
         self._video_meta: _VideoMeta | None = None
         self._video_sock: socket.socket | None = None
         self._control_sock: socket.socket | None = None
         self._server_proc_conn: adbutils.AdbConnection | None = None  # adb shell running app_process
-        self._reader_thread: threading.Thread | None = None
+        self._reader_scope: anyio.CancelScope | None = None  # cancels the reader task on close
+        self._reader_running = False
         self._closed = False
         self._dead_reason: str | None = None  # why the reader loop stopped, if it did
 
@@ -227,19 +285,14 @@ class ScrcpySession:
             return self._latest_bgr.copy()
 
     def is_alive(self) -> bool:
-        return (
-            not self._closed
-            and self._reader_thread is not None
-            and self._reader_thread.is_alive()
-            and self._control_sock is not None
-        )
+        return not self._closed and self._reader_running and self._control_sock is not None
 
     @property
     def dead_reason(self) -> str | None:
         """Why the video reader loop stopped, or None if it is running."""
         return self._dead_reason
 
-    def start(self) -> None:
+    async def start(self) -> None:
         """Push the server jar, spawn it, connect both sockets and start decoding."""
         try:
             import av  # noqa: F401  (heavy import; only needed to decode)
@@ -252,30 +305,74 @@ class ScrcpySession:
         if package is None:
             raise RuntimeError("package is None")
         with resources.as_file(resources.files(package).joinpath("assets", SERVER_ASSET_NAME)) as jar:
-            self._adb.sync.push(str(jar), REMOTE_JAR_PATH)
-        self._spawn_server()
+            local_jar = str(jar)
+        await to_thread.run_sync(self._adb.sync.push, local_jar, REMOTE_JAR_PATH)
+        await to_thread.run_sync(self._spawn_server)
 
         deadline = time.monotonic() + self._connect_timeout
         last_error: Exception | None = None
-        while time.monotonic() < deadline:
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ScrcpyError(f"timed out connecting to scrcpy-server on device {self._serial!r}: {last_error}")
             try:
-                network = adbutils.Network.LOCAL_ABSTRACT
-                video_sock = self._adb.create_connection(network, LOCAL_SOCKET_NAME)
-                control_sock = self._adb.create_connection(network, LOCAL_SOCKET_NAME)
-                break
+                video_sock, control_sock = await to_thread.run_sync(self._open_channels)
             except (adbutils.AdbError, OSError) as e:
-                last_error = e
-                if self._server_died():
+                if await self._server_died():
                     raise ScrcpyError(f"scrcpy-server exited prematurely on device {self._serial!r}") from e
-                time.sleep(0.2)
-        else:
-            raise ScrcpyError(f"timed out connecting to scrcpy-server on device {self._serial!r}: {last_error}")
+                last_error = e
+                await anyio.sleep(0.2)
+                continue
+            break
+
+        # the handshake is terminal: the server has already paired this video/
+        # control connection pair and consumed its dummy bytes, so a failed or
+        # timed-out handshake leaves the wire desynced — never retry it
+        try:
+            with anyio.move_on_after(remaining) as scope:
+                await self._handshake(video_sock, control_sock)
+            if scope.cancelled_caught:
+                raise TimeoutError("scrcpy handshake timed out")
+        except (ScrcpyError, OSError) as e:
+            self._abandon(video_sock, control_sock)
+            raise ScrcpyError(f"scrcpy handshake failed on device {self._serial!r}: {e}") from e
 
         self._video_sock = video_sock
         self._control_sock = control_sock
-        self._handshake(video_sock, control_sock)
-        self._reader_thread = threading.Thread(target=self._read_video_loop, name=f"u2mcp-scrcpy-{self._serial}", daemon=True)
-        self._reader_thread.start()
+        tg = get_background_task_group()
+        if tg is None:
+            self._abandon(video_sock, control_sock)
+            raise ScrcpyError("background task group is not initialized; scrcpy sessions require the MCP server lifespan")
+        # set before start_soon: is_alive() must be true the moment start()
+        # returns, or a racing get_scrcpy_session() would rebuild the session
+        self._reader_running = True
+        self._reader_scope = anyio.CancelScope()
+        tg.start_soon(self._read_video_loop, self._reader_scope)
+
+    def _abandon(self, *socks: socket.socket) -> None:
+        """Discard a failed connection attempt: close the sockets and kill the server."""
+        for sock in socks:
+            sock.close()
+        conn = self._server_proc_conn
+        if conn is not None:
+            try:
+                conn.close()  # closing the adb shell kills app_process
+            except OSError:
+                pass
+            self._server_proc_conn = None
+
+    def _open_channels(self) -> tuple[socket.socket, socket.socket]:
+        network = adbutils.Network.LOCAL_ABSTRACT
+        video_sock = self._adb.create_connection(network, LOCAL_SOCKET_NAME)
+        try:
+            control_sock = self._adb.create_connection(network, LOCAL_SOCKET_NAME)
+        except BaseException:
+            video_sock.close()
+            raise
+        # nonblocking from birth: recv_exact / sendall rely on it
+        video_sock.setblocking(False)
+        control_sock.setblocking(False)
+        return video_sock, control_sock
 
     def _spawn_server(self) -> None:
         options = [
@@ -298,111 +395,112 @@ class ScrcpySession:
         )
         self._server_proc_conn = self._adb.open_shell(command)
 
-    def _server_died(self) -> bool:
+    async def _server_died(self) -> bool:
         conn = self._server_proc_conn
         if conn is None:
             return True
+        sock = conn.conn
+        sock.setblocking(False)
+        # nonblocking drain-peek on the adb shell stream: EOF means the
+        # spawned server is gone; pending output is server diagnostics, so
+        # drain it (it is never read elsewhere) to keep EOF detectable on
+        # later probes; an idle output-free stream means the server is alive.
+        # Nonblocking syscalls never stall the event loop, so no checkpoint.
         try:
-            # A zero-byte, non-blocking peek means the adb shell stream is gone.
-            conn.conn.setblocking(False)
-            try:
-                data = conn.conn.recv(1)
-            finally:
-                conn.conn.setblocking(True)
-            return data == b""
+            return sock.recv(4096) == b""
         except BlockingIOError:
             return False
         except OSError:
             return True
 
-    def _handshake(self, video_sock: socket.socket, control_sock: socket.socket) -> None:
+    async def _handshake(self, video_sock: socket.socket, control_sock: socket.socket) -> None:
         """Consume dummy bytes and read device/codec metadata from the video socket."""
-        dummy = video_sock.recv(1)
+        dummy = await recv_exact(video_sock, 1)
         if dummy != b"\x00":
             raise ScrcpyError(f"scrcpy handshake failed on device {self._serial!r}: bad dummy byte")
-        device_name = video_sock.recv(DEVICE_NAME_LENGTH)
-        if len(device_name) != DEVICE_NAME_LENGTH:
-            raise ScrcpyError(f"scrcpy handshake failed on device {self._serial!r}: short device meta")
-        codec_meta = self._recv_exact(video_sock, VIDEO_CODEC_META_SIZE)
+        await recv_exact(video_sock, DEVICE_NAME_LENGTH)  # device meta; content unused
+        codec_meta = await recv_exact(video_sock, VIDEO_CODEC_META_SIZE)
         codec_id, width, height = struct.unpack(">iii", codec_meta)
         if codec_id < 0:
             # see Streamer.writeDisableStream: the device disabled the stream
             raise ScrcpyError(f"scrcpy-server disabled the video stream on device {self._serial!r} (error code {codec_id})")
         self._video_meta = _VideoMeta(codec_id=codec_id, width=width, height=height)
         # control socket also sends a dummy byte under tunnel_forward + send_dummy_byte
-        if control_sock.recv(1) != b"\x00":
+        if await recv_exact(control_sock, 1) != b"\x00":
             raise ScrcpyError(f"scrcpy control handshake failed on device {self._serial!r}")
 
-    def _recv_exact(self, sock: socket.socket, size: int) -> bytes:
-        chunks: list[bytes] = []
-        remaining = size
-        while remaining > 0:
-            chunk = sock.recv(remaining)
-            if not chunk:
-                raise ScrcpyError(f"video socket closed on device {self._serial!r}")
-            chunks.append(chunk)
-            remaining -= len(chunk)
-        return b"".join(chunks)
+    # -- video reader task -----------------------------------------------------
 
-    # -- video reader --------------------------------------------------------
-
-    def _read_video_loop(self) -> None:
+    async def _read_video_loop(self, scope: anyio.CancelScope) -> None:
         sock = self._video_sock
         if sock is None:
             return  # not started; nothing to read
+        self._reader_running = True
         try:
-            import av
+            with scope:
+                import av
 
-            codec = av.CodecContext.create("h264", "r")
-            while True:
-                meta = self._recv_exact(sock, FRAME_META_SIZE)
-                _, size, _, _ = parse_frame_meta(meta)
-                payload = self._recv_exact(sock, size)
-                for packet in codec.parse(payload):
-                    for frame in codec.decode(packet):
-                        bgr = frame.to_ndarray(format="bgr24")
+                codec = av.CodecContext.create("h264", "r")
+                while True:
+                    meta = await recv_exact(sock, FRAME_META_SIZE)
+                    _, size, _, _ = parse_frame_meta(meta)
+                    payload = await recv_exact(sock, size)
+                    # PyAV decode is pure CPU-bound C calls; keep it off the event loop
+                    bgr = await to_thread.run_sync(self._decode_payload, codec, payload)
+                    if bgr is not None:
                         with self._lock:
                             self._latest_bgr = bgr
                             self._frame_seq += 1
-        except (OSError, ScrcpyError, MemoryError) as e:
-            # socket closed or session torn down; session is dead now
-            self._dead_reason = f"{type(e).__name__}: {e}"
         except Exception as e:  # noqa: BLE001 - decode failures must not crash the process; reason is recorded
             self._dead_reason = f"{type(e).__name__}: {e}"
+        finally:
+            self._reader_running = False
+
+    def _decode_payload(self, codec: av.CodecContext, payload: bytes) -> np.ndarray | None:
+        """Decode one H.264 payload in a worker thread; returns the last frame, or None."""
+        last: np.ndarray | None = None
+        for packet in codec.parse(payload):
+            # av's stubs omit CodecContext.decode, though it exists at runtime
+            for frame in codec.decode(packet):  # type: ignore[attr-defined]  # pyright: ignore[reportAttributeAccessIssue]  # ty: ignore[missing-attribute]
+                last = frame.to_ndarray(format="bgr24")
+        return last
 
     # -- control -------------------------------------------------------------
 
-    def send_control(self, payload: bytes) -> None:
+    async def send_control(self, payload: bytes) -> None:
         """Send a pre-encoded control message; raises ScrcpyError if dead."""
         sock = self._control_sock
         if sock is None or self._closed:
             raise ScrcpyError(f"scrcpy session for {self._serial!r} is not running")
         try:
-            with self._control_lock:
-                sock.sendall(payload)
-        except OSError as e:
+            async with self._control_lock:
+                await sendall(sock, payload)
+        except ScrcpyError as e:
             # a dead control channel invalidates the whole session; tear it
             # down so the next get_scrcpy_session() call rebuilds cleanly
             self.close()
             raise ScrcpyError(f"control socket send failed on device {self._serial!r}: {e}") from e
 
-    def tap(self, x: int, y: int, screen_width: int, screen_height: int) -> None:
-        """Inject a tap (ACTION_DOWN then ACTION_UP with pointer id -1)."""
-        self.send_control(
-            encode_inject_touch(ACTION_DOWN, pointer_id=-1, x=x, y=y, screen_width=screen_width, screen_height=screen_height)
-        )
-        self.send_control(
-            encode_inject_touch(ACTION_UP, pointer_id=-1, x=x, y=y, screen_width=screen_width, screen_height=screen_height)
-        )
+    async def tap(self, x: int, y: int, screen_width: int, screen_height: int) -> None:
+        """Inject a tap (ACTION_DOWN then ACTION_UP with pointer id -1).
 
-    def press_key(self, keycode: int, meta_state: int = 0) -> None:
-        """Inject a key press (ACTION_DOWN then ACTION_UP)."""
-        self.send_control(encode_inject_keycode(ACTION_DOWN, keycode, meta_state=meta_state))
-        self.send_control(encode_inject_keycode(ACTION_UP, keycode, meta_state=meta_state))
+        Both messages are written in a single socket send: the server parses
+        the control stream sequentially, so pipelining is wire-safe and saves
+        one thread hop plus one lock acquisition per tap.
+        """
+        down = encode_inject_touch(ACTION_DOWN, pointer_id=-1, x=x, y=y, screen_width=screen_width, screen_height=screen_height)
+        up = encode_inject_touch(ACTION_UP, pointer_id=-1, x=x, y=y, screen_width=screen_width, screen_height=screen_height)
+        await self.send_control(down + up)
 
-    def set_screen_power(self, on: bool) -> None:
+    async def press_key(self, keycode: int, meta_state: int = 0) -> None:
+        """Inject a key press (ACTION_DOWN then ACTION_UP), pipelined like tap."""
+        down = encode_inject_keycode(ACTION_DOWN, keycode, meta_state=meta_state)
+        up = encode_inject_keycode(ACTION_UP, keycode, meta_state=meta_state)
+        await self.send_control(down + up)
+
+    async def set_screen_power(self, on: bool) -> None:
         """Turn the device screen on or off via the control channel."""
-        self.send_control(encode_set_display_power(on))
+        await self.send_control(encode_set_display_power(on))
 
     # -- teardown --------------------------------------------------------------
 
@@ -410,6 +508,9 @@ class ScrcpySession:
         """Tear down sockets and the on-device server process."""
         with self._lock:
             self._closed = True
+        if self._reader_scope is not None:
+            # the reader task exits at its next checkpoint (recv/send await)
+            self._reader_scope.cancel()
         for sock in (self._video_sock, self._control_sock):
             if sock is not None:
                 try:
@@ -433,15 +534,15 @@ class ScrcpySession:
 class _SessionEntry:
     """Per-serial slot so concurrent device access never serializes globally."""
 
-    lock: threading.Lock  # held across start(), which may take up to connect_timeout
+    lock: Lock  # async; held across start(), which may take up to connect_timeout
     session: ScrcpySession | None = None
 
 
 _entries: dict[str, _SessionEntry] = {}
-_entries_lock = threading.Lock()  # guards the registry dict only
+_entries_lock = threading.Lock()  # guards the registry dict only; never spans an await
 
 
-def get_scrcpy_session(
+async def get_scrcpy_session(
     serial: str,
     adb_device: adbutils.AdbDevice | None = None,
     max_size: int = 0,
@@ -449,20 +550,26 @@ def get_scrcpy_session(
     video_bit_rate: int = 8_000_000,
     connect_timeout: float = 15.0,
 ) -> ScrcpySession:
-    """Get or create the scrcpy session for a serial; reconnects dead sessions."""
+    """Get or create the scrcpy session for a serial; reconnects dead sessions.
+
+    Contract for callers: this call already retries internally until
+    ``connect_timeout`` elapses, so callers MUST NOT retry on ``ScrcpyError``
+    (an outer retry would multiply the wait). Every outcome is raised as
+    ``ScrcpyError`` within at most ``connect_timeout`` seconds.
+    """
     with _entries_lock:
         entry = _entries.get(serial)
         if entry is None:
-            entry = _SessionEntry(lock=threading.Lock())
+            entry = _SessionEntry(lock=Lock())
             _entries[serial] = entry
-    with entry.lock:
+    async with entry.lock:
         if entry.session is not None and entry.session.is_alive():
             return entry.session
         if entry.session is not None:
             entry.session.close()
         if adb_device is None:
             adb_device = adbutils.adb.device(serial)
-        entry.session = ScrcpySession(
+        session = ScrcpySession(
             serial,
             adb_device,
             max_size=max_size,
@@ -470,30 +577,31 @@ def get_scrcpy_session(
             video_bit_rate=video_bit_rate,
             connect_timeout=connect_timeout,
         )
-        entry.session.start()
-        return entry.session
+        await session.start()
+        entry.session = session
+        return session
 
 
-def close_scrcpy_session(serial: str) -> bool:
+async def close_scrcpy_session(serial: str) -> bool:
     """Close the session for a serial. Returns True if a session existed."""
     with _entries_lock:
         entry = _entries.pop(serial, None)
     if entry is None:
         return False
-    with entry.lock:
+    async with entry.lock:
         if entry.session is not None:
             entry.session.close()
         entry.session = None
     return True
 
 
-def close_all_sessions() -> None:
+async def close_all_sessions() -> None:
     """Close every active session (used on server shutdown)."""
     with _entries_lock:
         entries = list(_entries.values())
         _entries.clear()
     for entry in entries:
-        with entry.lock:
+        async with entry.lock:
             if entry.session is not None:
                 entry.session.close()
             entry.session = None

@@ -30,7 +30,7 @@ CI 与打包：static-check job 以 `uv sync --dev --extra vision` 安装可选�
 
 ### core/scrcpy_session.py — ScrcpySession
 
-单设备双通道管理，每 serial 至多一个实例（按 serial 注册表 + 每 serial 一把 `threading.Lock`，registry 锁只护字典、绝不横跨建连）。session 为纯线程模型，不用 asyncio 原语。
+单设备双通道管理，每 serial 至多一个实例（按 serial 注册表 + 每 serial 一把 `anyio.Lock`，registry 用 threading.Lock 只护字典、绝不横跨建连）。公共 API 为 async（AnyIO）。socket 收发以最细粒度包装为 `recv_exact` / `sendall` 原语（基于 `anyio.wait_readable` / `wait_writable`，socket 为非阻塞模式，传输失败统一抛 `ScrcpyError`），握手、控制发送、视频读取 task 全部构建在这些原语上。仅无异步对应物的调用走线程池：adbutils 传输操作（push/spawn/建连）与 PyAV 纯解码（CPU 密集）。reader 为 async task，spawn 到 `background.py` 全局 TaskGroup，经每 session 的 `CancelScope` 关停。建连阶段可在 `connect_timeout` 内重试；**握手为终态**——server 已按对配对通道并消费 dummy 字节，握手失败/超时一律杀掉 server 进程并抛错，绝不重试（避免 wire 失步）。
 
 - 建连流程：取 `AdbDevice` → `adb push` server jar（`importlib.resources.as_file` 解析资产，push 在 context 内完成）→ 经 adb transport 直连 `localabstract:scrcpy`（**不用 `adb forward`**，无需端口清理）→ 打开 video / control 两条 socket（`tunnel_forward` + 每条 socket 消费 1 字节 dummy）→ 读 64B device meta + 12B codec meta。
 - 守护线程：video socket 拆包 → PyAV 解码为 BGR ndarray → 维护 `_latest_bgr` 与单调递增 `_frame_seq`。仅在解码成功时推进 `_frame_seq`；线程停止时记录 `dead_reason` 供诊断。
