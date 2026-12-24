@@ -131,11 +131,14 @@ class TestServerJarResolution:
 
 class TestSendControlDisconnect:
     def test_failed_send_tears_down_session(self, mocker):
+        from typing import Any, cast
+
         from u2mcp.core.scrcpy_session import ScrcpyError, ScrcpySession
 
         session = ScrcpySession("serial", mocker.MagicMock())
-        session._control_sock = mocker.MagicMock()
-        session._control_sock.sendall.side_effect = OSError("broken pipe")
+        control = cast(Any, mocker.MagicMock())
+        control.sendall.side_effect = OSError("broken pipe")
+        session._control_sock = control
 
         with pytest.raises(ScrcpyError):
             session.send_control(b"\x00")
