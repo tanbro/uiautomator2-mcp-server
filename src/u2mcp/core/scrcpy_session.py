@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import socket
 import struct
-import sys
 import threading
 import time
 from collections.abc import Generator
@@ -102,32 +101,17 @@ def server_jar_path() -> Generator[Path]:
     """Resolve the bundled scrcpy-server jar to a real filesystem path.
 
     Uses the standard ``importlib.resources`` interface so every packaging
-    layout works: source tree, wheel, zipped package (``as_file`` extracts
-    to a temporary path for the duration of the context), and PyInstaller
-    bundles (frozen package data dir, used as a fallback when the frozen
-    importer does not expose a resource reader).
+    layout works: source tree, wheel, and zipped packages (``as_file``
+    extracts to a temporary path for the duration of the context).
     """
-    try:
-        ref = resources.files("u2mcp").joinpath("assets", SERVER_ASSET_NAME)
-    except ModuleNotFoundError:
-        ref = None  # frozen bundle without a resource reader; fall through to _MEIPASS
-    if ref is not None and ref.is_file():
-        with resources.as_file(ref) as path:
-            yield path
-        return
-    bundle_dir = getattr(sys, "_MEIPASS", None)
-    if bundle_dir:
-        for candidate in (
-            Path(bundle_dir) / "u2mcp" / "assets" / SERVER_ASSET_NAME,
-            Path(bundle_dir) / "assets" / SERVER_ASSET_NAME,
-        ):
-            if candidate.is_file():
-                yield candidate
-                return
-    raise ScrcpyError(
-        f"{SERVER_ASSET_NAME} not found. Run `python scripts/fetch_scrcpy_server.py` "
-        "to download it, or reinstall the package with its data files."
-    )
+    ref = resources.files("u2mcp").joinpath("assets", SERVER_ASSET_NAME)
+    if not ref.is_file():
+        raise ScrcpyError(
+            f"{SERVER_ASSET_NAME} not found. Run `python scripts/fetch_scrcpy_server.py` "
+            "to download it, or reinstall the package with its data files."
+        )
+    with resources.as_file(ref) as path:
+        yield path
 
 
 # --- control message encoders (pure functions, byte-exact) ---------------------
