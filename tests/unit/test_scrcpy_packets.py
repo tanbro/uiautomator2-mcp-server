@@ -118,15 +118,14 @@ class TestServerJarResolution:
         # the asset is fetched by scripts/fetch_scrcpy_server.py and is
         # absent on a fresh clone; the test only asserts when it exists
         from importlib import resources
-        from pathlib import Path
 
         from u2mcp.core.scrcpy_session import SERVER_ASSET_NAME, server_jar_path
 
         if not resources.files("u2mcp").joinpath("assets", SERVER_ASSET_NAME).is_file():
             pytest.skip("scrcpy-server asset not fetched")
-        jar = server_jar_path()
-        assert Path(jar).is_file()
-        assert SERVER_ASSET_NAME in str(jar)
+        with server_jar_path() as jar:
+            assert jar.is_file()
+            assert SERVER_ASSET_NAME in str(jar)
 
 
 class TestSendControlDisconnect:
