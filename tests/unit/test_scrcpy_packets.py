@@ -129,6 +129,144 @@ class TestServerJarResolution:
             assert SERVER_ASSET_NAME in str(jar)
 
 
+class TestVideoWorker:
+    """The worker thread is synchronously testable: feed a socketpair, assert state."""
+
+    HANDSHAKE_OK = b"\x00" + b"\x00" * 64 + struct.pack(">iii", 0x6869_6432, 1080, 2400)
+
+    @staticmethod
+    def _feed(sock, chunks, delay=0.01):
+        """Feed byte chunks to the socket from a thread (simulates the server)."""
+        import threading
+
+        def run():
+            for c in chunks:
+                sock.sendall(c)
+
+        t = threading.Thread(target=run, daemon=True)
+        t.start()
+        return t
+
+    def _start_worker(self, sock, mocker, deadline_offset=5.0):
+        import time
+
+        from u2mcp.core.scrcpy_session import _VideoWorker
+
+        worker = _VideoWorker("serial")
+        # real H.264 decode needs a device-free codec stream; patch to a tiny frame
+        mocker.patch.object(worker, "_decode_payload", side_effect=lambda codec, payload: self._frame())
+        worker.start(sock, time.monotonic() + deadline_offset)
+        return worker
+
+    @staticmethod
+    def _frame():
+        import numpy as np
+
+        return np.zeros((2, 2, 3), dtype=np.uint8)
+
+    def _wait(self, cond, timeout=2.0):
+        import time
+
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            if cond():
+                return True
+            time.sleep(0.005)
+        return False
+
+    def test_handshake_success_publishes_meta(self, mocker):
+        import socket
+
+        recv_sock, feed_sock = socket.socketpair()
+        try:
+            worker = self._start_worker(recv_sock, mocker)
+            self._feed(feed_sock, [self.HANDSHAKE_OK])
+            assert self._wait(worker.is_ready)
+            meta = worker.snapshot_meta()
+            assert meta is not None
+            assert (meta.codec_id, meta.width, meta.height) == (0x6869_6432, 1080, 2400)
+            assert worker.error() is None
+        finally:
+            recv_sock.close()
+            feed_sock.close()
+
+    def test_negative_codec_id_records_disabled_stream_error(self, mocker):
+        import socket
+        import struct
+
+        recv_sock, feed_sock = socket.socketpair()
+        try:
+            worker = self._start_worker(recv_sock, mocker)
+            bad = b"\x00" + b"\x00" * 64 + struct.pack(">iii", -1, 0, 0)
+            self._feed(feed_sock, [bad])
+            assert self._wait(lambda: worker.error() is not None)
+            error = worker.error()
+            assert error is not None and "disabled the video stream" in error
+            assert not worker.is_running()
+        finally:
+            recv_sock.close()
+            feed_sock.close()
+
+    def test_bad_dummy_byte_records_error(self, mocker):
+        import socket
+
+        recv_sock, feed_sock = socket.socketpair()
+        try:
+            worker = self._start_worker(recv_sock, mocker)
+            self._feed(feed_sock, [b"\xff"])
+            assert self._wait(lambda: worker.error() is not None)
+            error = worker.error()
+            assert error is not None and "bad dummy byte" in error
+        finally:
+            recv_sock.close()
+            feed_sock.close()
+
+    def test_eof_during_handshake_records_error(self, mocker):
+        import socket
+
+        recv_sock, feed_sock = socket.socketpair()
+        try:
+            worker = self._start_worker(recv_sock, mocker)
+            feed_sock.close()  # peer gone mid-handshake
+            assert self._wait(lambda: worker.error() is not None)
+            error = worker.error()
+            assert error is not None and "closed by peer" in error
+        finally:
+            recv_sock.close()
+
+    def test_frame_loop_advances_seq_and_publishes_frames(self, mocker):
+        import socket
+        import struct
+
+        recv_sock, feed_sock = socket.socketpair()
+        try:
+            worker = self._start_worker(recv_sock, mocker)
+            meta = struct.pack(">qI", 1, 8)
+            self._feed(feed_sock, [self.HANDSHAKE_OK, meta, b"\x00" * 8, meta, b"\x00" * 8])
+            assert self._wait(lambda: worker.snapshot()[0] >= 2)
+            seq, frame = worker.snapshot()
+            assert seq == 2
+            assert frame is not None and frame.shape == (2, 2, 3)
+        finally:
+            recv_sock.close()
+            feed_sock.close()
+
+    def test_stop_unblocks_a_blocked_recv_without_recording_error(self, mocker):
+        import socket
+
+        recv_sock, feed_sock = socket.socketpair()
+        try:
+            worker = self._start_worker(recv_sock, mocker)
+            self._feed(feed_sock, [self.HANDSHAKE_OK])
+            assert self._wait(worker.is_ready)  # thread now blocked in recv on frame meta
+            worker.stop()
+            assert self._wait(lambda: not worker.is_running())
+            assert worker.error() is None  # intentional stop is not an error
+        finally:
+            recv_sock.close()
+            feed_sock.close()
+
+
 class TestScidIsolation:
     """Each session gets a random scid so it can never attach to a foreign server."""
 
@@ -200,7 +338,8 @@ class TestTapPipelinesBothActions:
             session = ScrcpySession("serial", None)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
             session._control_sock = send_sock
 
-            await session.tap(540, 1200, 1080, 2400)
+            baseline = await session.tap(540, 1200, 1080, 2400)
+            assert baseline == 0  # sampled before the send; no worker → frame_seq 0
 
             # a single pipe write carrying both inject_touch messages (32B each)
             recv_sock.settimeout(1)

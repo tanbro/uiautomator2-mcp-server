@@ -1,23 +1,27 @@
 """scrcpy-server session management: dual-channel (video/control) per device.
 
 Pushes a bundled scrcpy-server jar to the device, spawns it via `app_process`,
-then talks to it over two adb-transported sockets:
+then talks to it over two adb-transported sockets. The split is **by channel,
+not by thread** (ADR-0001):
 
-- video socket: H.264 packets, decoded in a background thread into BGR frames
-  tracked by a monotonic ``frame_seq``.
-- control socket: binary control messages (tap, key, screen power, ...).
+- video channel (bulk, self-paced H.264 stream): owned WHOLESALE by one
+  dedicated blocking thread per session (`_VideoWorker`, pure stdlib — it
+  must never import anyio). The worker owns the video socket lifecycle from
+  handoff to death, including the video-side handshake and PyAV decoding.
+  Pacing needs no queue: a slow decoder simply reads slower and the server
+  is backpressured by TCP.
+- control channel (discrete, latency-sensitive): stays on the event loop,
+  written through the async `sendall` primitive (its only residual async
+  recv is the 1-byte handshake dummy via `recv_exact`).
 
-The binary encoders in this module are pure functions mirroring the wire
-format of scrcpy-server v3.1 exactly (see ``tests/unit/test_scrcpy_packets.py``).
+Ownership boundary: everything BEFORE the video socket is handed to the
+worker is provisioning (`_ensure_server_jar`, `_spawn_server`,
+`_open_channels`) and belongs to `ScrcpySession.start()`, run via
+`anyio.to_thread` (adbutils has no async API). The worker's ownership starts
+at socket handoff and ends when the thread closes its own socket.
 
-The public API is async (AnyIO). All socket send/recv is wrapped at the
-finest granularity as ``recv_exact`` / ``sendall`` (built on
-``anyio.wait_readable`` / ``wait_writable`` over the
-nonblocking adbutils sockets), and handshake, control sends and the video
-reader task are built on those primitives. Only what has no async
-counterpart goes to a worker thread: adbutils transport calls (push,
-spawn, socket connect) and the pure CPU-bound PyAV decode. The reader
-task is spawned into the global background task group (``background.py``).
+The binary encoders are pure functions mirroring the wire format of
+scrcpy-server v3.1 exactly (see ``tests/unit/test_scrcpy_packets.py``).
 """
 
 from __future__ import annotations
@@ -36,7 +40,6 @@ import anyio
 from anyio import Lock, to_thread
 
 from .. import version
-from ..background import get_background_task_group
 
 if TYPE_CHECKING:
     import av
@@ -48,15 +51,7 @@ __all__ = (
     "ScrcpySession",
     "close_all_sessions",
     "close_scrcpy_session",
-    "encode_back_or_screen_on",
-    "encode_inject_keycode",
-    "encode_inject_text",
-    "encode_inject_touch",
-    "encode_set_display_power",
     "get_scrcpy_session",
-    "parse_frame_meta",
-    "recv_exact",
-    "sendall",
 )
 
 # --- wire format constants (scrcpy-server v3.1) -------------------------------
@@ -119,7 +114,30 @@ class ScrcpyError(RuntimeError):
     """Raised when a scrcpy-server session cannot be established or used."""
 
 
-# --- fine-grained async socket IO over nonblocking sockets ----------------------
+# --- provisioning (adb transport; no async counterpart → to_thread) -------------
+
+
+def _ensure_server_jar(adb: adbutils.AdbDevice) -> None:
+    """Push the server jar only if the device doesn't already have it.
+
+    Existence on the device is trusted because (a) ``REMOTE_JAR_PATH`` embeds
+    the version, (b) the jar content is pinned by the fetch script's sha256,
+    and (c) the ``u2mcp/`` namespace never collides with desktop scrcpy.
+    Do NOT replace the on-device stat with a process-local "already pushed"
+    flag: it lies after a device reboot/swap or manual cleanup.
+    """
+    if adb.sync.exists(REMOTE_JAR_PATH):
+        return
+    # as_file yields the real path for filesystem layouts and cleans up any temp extraction (zipped resources) on exit;
+    # the push must therefore happen inside the context.
+    package = version.__package__
+    if package is None:
+        raise RuntimeError("package is None")
+    with resources.as_file(resources.files(package).joinpath("assets", SERVER_ASSET_NAME)) as jar:
+        adb.sync.push(str(jar), REMOTE_JAR_PATH)
+
+
+# --- fine-grained async socket IO over nonblocking sockets (control channel) ----
 
 
 async def recv_exact(sock: socket.socket, size: int) -> bytes:
@@ -229,7 +247,7 @@ def parse_frame_meta(meta: bytes) -> tuple[int, int, bool, bool]:
     return pts_and_flags, size, is_config, is_key_frame
 
 
-# --- session -------------------------------------------------------------------
+# --- video worker (pure stdlib; owns the video socket from handoff to death) ----
 
 
 @dataclass
@@ -239,8 +257,187 @@ class _VideoMeta:
     height: int
 
 
+class _VideoWorker:
+    """Dedicated blocking thread owning the video channel of one session.
+
+    Pure stdlib by contract (``threading`` + blocking sockets): never import
+    anyio here. The thread performs the video-side handshake, then runs a
+    self-pacing recv/decode loop — decode speed backpressures the stream via
+    TCP, so no queue or drop policy exists. ``stop()`` only flags and
+    ``shutdown()``s the socket; the thread itself closes the fd (closing a
+    socket another thread is blocked receiving on is undefined behavior on
+    Windows). This class is an internal seam: tests drive it synchronously
+    through a socketpair; callers only ever see the ``ScrcpySession`` façade.
+    """
+
+    def __init__(self, serial: str) -> None:
+        self._serial = serial
+        self._thread: threading.Thread | None = None
+        self._sock: socket.socket | None = None
+        self._deadline = 0.0
+        self._lock = threading.Lock()
+        self._frame_seq = 0
+        self._latest_bgr: np.ndarray | None = None
+        self._video_meta: _VideoMeta | None = None
+        self._error: str | None = None  # why the thread stopped, None while running
+        self._ready = False  # handshake completed
+        self._stop_flag = False  # intentional stop; suppresses error recording
+
+    # -- control surface (sync, called from the façade) -------------------------
+
+    def start(self, video_sock: socket.socket, deadline: float) -> None:
+        """Spawn the worker thread; it takes ownership of ``video_sock``."""
+        self._sock = video_sock
+        self._deadline = deadline
+        self._thread = threading.Thread(target=self._run, name=f"scrcpy-video-{self._serial}", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        """Signal the thread to exit and unblock its ``recv`` via shutdown.
+
+        Never closes the fd here: the thread closes its own socket.
+        """
+        self._stop_flag = True
+        sock = self._sock
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def join(self, timeout: float) -> None:
+        """Block until the thread exits (caller decides whether to hop threads)."""
+        thread = self._thread
+        if thread is not None and thread.is_alive():
+            thread.join(timeout)
+
+    def is_ready(self) -> bool:
+        return self._ready
+
+    def is_running(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def error(self) -> str | None:
+        """Why the thread stopped, or None while it is running clean."""
+        return self._error
+
+    def snapshot(self) -> tuple[int, np.ndarray | None]:
+        """Return ``(frame_seq, copy of latest BGR frame or None)``."""
+        with self._lock:
+            if self._latest_bgr is None:
+                return self._frame_seq, None
+            return self._frame_seq, self._latest_bgr.copy()
+
+    def snapshot_meta(self) -> _VideoMeta | None:
+        """Return the codec/dimensions metadata, or None before the handshake."""
+        with self._lock:
+            return self._video_meta
+
+    # -- thread body -------------------------------------------------------------
+
+    def _run(self) -> None:
+        sock = self._sock
+        try:
+            if sock is None:
+                return  # not started; nothing to own
+            codec = self._handshake(sock)
+            self._ready = True
+            self._loop(sock, codec)
+        except Exception as e:  # noqa: BLE001 - must not crash the process; recorded for the façade
+            if not self._stop_flag:
+                with self._lock:
+                    self._error = f"{type(e).__name__}: {e}"
+        finally:
+            # the thread owns the fd end-to-end: only it may close the socket
+            self._stop_flag = True  # a dead thread must not be "stopped again" into an error
+            if self._sock is not None:
+                try:
+                    self._sock.close()
+                except OSError:
+                    pass
+                self._sock = None
+
+    def _recv_exact(self, sock: socket.socket, size: int) -> bytes:
+        """Blocking recv of exactly ``size`` bytes, bounded by the deadline.
+
+        The deadline is applied in ~0.1s slices with a stop-flag check between
+        slices: on Windows, Python's socket timeout mode is select-based, so
+        ``shutdown()`` does NOT interrupt a pending recv — slicing is what
+        makes ``stop()`` take effect within ~0.1s instead of at the deadline.
+        """
+        chunks: list[bytes] = []
+        received = 0
+        while received < size:
+            if self._stop_flag:
+                raise ScrcpyError("video worker stopped")
+            remaining = self._deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("video handshake timed out")
+            sock.settimeout(min(remaining, 0.1))
+            try:
+                chunk = sock.recv(size - received)
+            except TimeoutError:  # slice elapsed; re-check stop flag and deadline
+                continue
+            if not chunk:
+                raise ScrcpyError("video socket closed by peer")
+            chunks.append(chunk)
+            received += len(chunk)
+        return b"".join(chunks)
+
+    def _handshake(self, sock: socket.socket) -> av.CodecContext:
+        """Consume dummy/device/codec metadata, then build the H.264 context."""
+        import av
+
+        dummy = self._recv_exact(sock, 1)
+        if dummy != b"\x00":
+            raise ScrcpyError(f"scrcpy handshake failed on device {self._serial!r}: bad dummy byte")
+        self._recv_exact(sock, DEVICE_NAME_LENGTH)  # device meta; content unused
+        codec_meta = self._recv_exact(sock, VIDEO_CODEC_META_SIZE)
+        codec_id, width, height = struct.unpack(">iii", codec_meta)
+        if codec_id < 0:
+            # see Streamer.writeDisableStream: the device disabled the stream
+            raise ScrcpyError(f"scrcpy-server disabled the video stream on device {self._serial!r} (error code {codec_id})")
+        with self._lock:
+            self._video_meta = _VideoMeta(codec_id=codec_id, width=width, height=height)
+        return av.CodecContext.create("h264", "r")
+
+    def _loop(self, sock: socket.socket, codec: av.CodecContext) -> None:
+        while not self._stop_flag:
+            meta = self._recv_exact(sock, FRAME_META_SIZE)
+            if self._stop_flag:
+                break
+            _, size, _, _ = parse_frame_meta(meta)
+            payload = self._recv_exact(sock, size)
+            if self._stop_flag:
+                break
+            bgr = self._decode_payload(codec, payload)
+            if bgr is not None:
+                with self._lock:
+                    self._latest_bgr = bgr
+                    self._frame_seq += 1
+
+    def _decode_payload(self, codec: av.CodecContext, payload: bytes) -> np.ndarray | None:
+        """Decode one H.264 payload; returns the last frame, or None."""
+        last: np.ndarray | None = None
+        for packet in codec.parse(payload):
+            # av's stubs omit CodecContext.decode, though it exists at runtime
+            for frame in codec.decode(packet):  # type: ignore[attr-defined]  # pyright: ignore[reportAttributeAccessIssue]  # ty: ignore[missing-attribute]
+                last = frame.to_ndarray(format="bgr24")
+        return last
+
+
+# --- session -------------------------------------------------------------------
+
+
 class ScrcpySession:
-    """Single-device scrcpy-server session with video decode and control send."""
+    """Single-device scrcpy-server session with video decode and control send.
+
+    One live attachment of this process to the scrcpy-server on a device
+    (device-scoped, never request-scoped); nothing to do with MCP client
+    sessions. Callers obtain instances only through
+    :func:`get_scrcpy_session` and never construct or close one directly
+    (except an explicit ``vision_session_close``).
+    """
 
     def __init__(
         self,
@@ -259,18 +456,11 @@ class ScrcpySession:
         self._video_bit_rate = video_bit_rate
         self._connect_timeout = connect_timeout
 
-        self._lock = threading.Lock()
         self._control_lock = Lock()  # serializes control sends across tasks
-        self._frame_seq = 0
-        self._latest_bgr: np.ndarray | None = None  # ndarray (bgr24), or None
-        self._video_meta: _VideoMeta | None = None
-        self._video_sock: socket.socket | None = None
+        self._worker: _VideoWorker | None = None
         self._control_sock: socket.socket | None = None
         self._server_proc_conn: adbutils.AdbConnection | None = None  # adb shell running app_process
-        self._reader_scope: anyio.CancelScope | None = None  # cancels the reader task on close
-        self._reader_running = False
         self._closed = False
-        self._dead_reason: str | None = None  # why the reader loop stopped, if it did
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -281,44 +471,63 @@ class ScrcpySession:
     @property
     def frame_seq(self) -> int:
         """Monotonic sequence number of the latest decoded frame."""
-        with self._lock:
-            return self._frame_seq
+        if self._worker is None:
+            return 0
+        return self._worker.snapshot()[0]
 
     @property
     def video_meta(self) -> _VideoMeta | None:
-        return self._video_meta
+        """Codec id and stream dimensions, available once the handshake is done."""
+        if self._worker is None:
+            return None
+        return self._worker.snapshot_meta()
 
     def get_latest_bgr(self) -> np.ndarray | None:
         """Return a copy of the latest decoded BGR frame, or None before the first frame."""
-        with self._lock:
-            if self._latest_bgr is None:
-                return None
-            return self._latest_bgr.copy()
+        if self._worker is None:
+            return None
+        return self._worker.snapshot()[1]
 
     def is_alive(self) -> bool:
-        return not self._closed and self._reader_running and self._control_sock is not None
+        return not self._closed and self._worker is not None and self._worker.is_running() and self._control_sock is not None
 
     @property
     def dead_reason(self) -> str | None:
-        """Why the video reader loop stopped, or None if it is running."""
-        return self._dead_reason
+        """Why the video worker stopped, or None if it is running."""
+        if self._worker is None:
+            return None
+        return self._worker.error()
+
+    async def wait_for_frame(self, after_seq: int, timeout: float) -> int:
+        """Wait until a frame newer than ``after_seq`` is decoded; return its seq.
+
+        Lightweight bridge from the worker thread to the event loop: ~5ms
+        polling of the worker snapshot — negligible CPU against a 33ms frame
+        interval, and precision loss the sampler never notices.
+        """
+        deadline = time.monotonic() + timeout
+        while True:
+            worker = self._worker
+            if worker is not None and worker.error() is not None:
+                raise ScrcpyError(f"scrcpy session for {self._serial!r} died while waiting for a frame: {worker.error()}")
+            seq = self.frame_seq
+            if seq > after_seq:
+                return seq
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(f"no frame newer than {after_seq} within {timeout}s on device {self._serial!r}")
+            await anyio.sleep(min(0.005, remaining))
 
     async def start(self) -> None:
-        """Push the server jar, spawn it, connect both sockets and start decoding."""
+        """Provision the server, connect both channels and start decoding."""
         try:
             import av  # noqa: F401  (heavy import; only needed to decode)
         except ImportError as e:
             raise ScrcpyError("PyAV is required for the scrcpy video channel.") from e
 
-        # as_file yields the real path for filesystem layouts and cleans up any temp extraction (zipped resources) on exit;
-        # the push must therefore happen inside the context.
+        # --- provisioning: one-shot, bounded adb transport ops (to_thread) ---
         self._scid = random.getrandbits(32)
-        package = version.__package__
-        if package is None:
-            raise RuntimeError("package is None")
-        with resources.as_file(resources.files(package).joinpath("assets", SERVER_ASSET_NAME)) as jar:
-            local_jar = str(jar)
-        await to_thread.run_sync(self._adb.sync.push, local_jar, REMOTE_JAR_PATH)
+        await to_thread.run_sync(_ensure_server_jar, self._adb)
         await to_thread.run_sync(self._spawn_server)
 
         deadline = time.monotonic() + self._connect_timeout
@@ -337,34 +546,37 @@ class ScrcpySession:
                 continue
             break
 
-        # the handshake is terminal: the server has already paired this video/
-        # control connection pair and consumed its dummy bytes, so a failed or
-        # timed-out handshake leaves the wire desynced — never retry it
+        # --- stream: hand the video socket to the worker thread --------------
+        # the video handshake inside the thread is terminal: the server has
+        # already paired this video/control connection pair and consumed its
+        # dummy bytes, so a failed or timed-out handshake leaves the wire
+        # desynced — never retry it
+        worker = _VideoWorker(self._serial)
+        self._worker = worker
+        worker.start(video_sock, deadline)
         try:
-            with anyio.move_on_after(remaining) as scope:
-                await self._handshake(video_sock, control_sock)
+            with anyio.move_on_after(max(0.0, deadline - time.monotonic())) as scope:
+                while not worker.is_ready():
+                    error = worker.error()
+                    if error is not None:
+                        raise ScrcpyError(error)
+                    await anyio.sleep(0.005)
+                # control socket also sends a dummy byte under tunnel_forward + send_dummy_byte
+                control_sock.setblocking(False)
+                if await recv_exact(control_sock, 1) != b"\x00":
+                    raise ScrcpyError(f"scrcpy control handshake failed on device {self._serial!r}")
             if scope.cancelled_caught:
                 raise TimeoutError("scrcpy handshake timed out")
-        except (ScrcpyError, OSError) as e:
-            self._abandon(video_sock, control_sock)
+        except (ScrcpyError, TimeoutError) as e:
+            worker.stop()
+            control_sock.close()
+            self._kill_server()
+            self._worker = None
             raise ScrcpyError(f"scrcpy handshake failed on device {self._serial!r}: {e}") from e
 
-        self._video_sock = video_sock
         self._control_sock = control_sock
-        tg = get_background_task_group()
-        if tg is None:
-            self._abandon(video_sock, control_sock)
-            raise ScrcpyError("background task group is not initialized; scrcpy sessions require the MCP server lifespan")
-        # set before start_soon: is_alive() must be true the moment start()
-        # returns, or a racing get_scrcpy_session() would rebuild the session
-        self._reader_running = True
-        self._reader_scope = anyio.CancelScope()
-        tg.start_soon(self._read_video_loop, self._reader_scope)
 
-    def _abandon(self, *socks: socket.socket) -> None:
-        """Discard a failed connection attempt: close the sockets and kill the server."""
-        for sock in socks:
-            sock.close()
+    def _kill_server(self) -> None:
         conn = self._server_proc_conn
         if conn is not None:
             try:
@@ -382,7 +594,8 @@ class ScrcpySession:
         except BaseException:
             video_sock.close()
             raise
-        # nonblocking from birth: recv_exact / sendall rely on it
+        # nonblocking from birth: the worker re-enables bounded blocking on
+        # the video socket; recv_exact/sendall need the control one nonblocking
         video_sock.setblocking(False)
         control_sock.setblocking(False)
         return video_sock, control_sock
@@ -427,58 +640,6 @@ class ScrcpySession:
         except OSError:
             return True
 
-    async def _handshake(self, video_sock: socket.socket, control_sock: socket.socket) -> None:
-        """Consume dummy bytes and read device/codec metadata from the video socket."""
-        dummy = await recv_exact(video_sock, 1)
-        if dummy != b"\x00":
-            raise ScrcpyError(f"scrcpy handshake failed on device {self._serial!r}: bad dummy byte")
-        await recv_exact(video_sock, DEVICE_NAME_LENGTH)  # device meta; content unused
-        codec_meta = await recv_exact(video_sock, VIDEO_CODEC_META_SIZE)
-        codec_id, width, height = struct.unpack(">iii", codec_meta)
-        if codec_id < 0:
-            # see Streamer.writeDisableStream: the device disabled the stream
-            raise ScrcpyError(f"scrcpy-server disabled the video stream on device {self._serial!r} (error code {codec_id})")
-        self._video_meta = _VideoMeta(codec_id=codec_id, width=width, height=height)
-        # control socket also sends a dummy byte under tunnel_forward + send_dummy_byte
-        if await recv_exact(control_sock, 1) != b"\x00":
-            raise ScrcpyError(f"scrcpy control handshake failed on device {self._serial!r}")
-
-    # -- video reader task -----------------------------------------------------
-
-    async def _read_video_loop(self, scope: anyio.CancelScope) -> None:
-        sock = self._video_sock
-        if sock is None:
-            return  # not started; nothing to read
-        self._reader_running = True
-        try:
-            with scope:
-                import av
-
-                codec = av.CodecContext.create("h264", "r")
-                while True:
-                    meta = await recv_exact(sock, FRAME_META_SIZE)
-                    _, size, _, _ = parse_frame_meta(meta)
-                    payload = await recv_exact(sock, size)
-                    # PyAV decode is pure CPU-bound C calls; keep it off the event loop
-                    bgr = await to_thread.run_sync(self._decode_payload, codec, payload)
-                    if bgr is not None:
-                        with self._lock:
-                            self._latest_bgr = bgr
-                            self._frame_seq += 1
-        except Exception as e:  # noqa: BLE001 - decode failures must not crash the process; reason is recorded
-            self._dead_reason = f"{type(e).__name__}: {e}"
-        finally:
-            self._reader_running = False
-
-    def _decode_payload(self, codec: av.CodecContext, payload: bytes) -> np.ndarray | None:
-        """Decode one H.264 payload in a worker thread; returns the last frame, or None."""
-        last: np.ndarray | None = None
-        for packet in codec.parse(payload):
-            # av's stubs omit CodecContext.decode, though it exists at runtime
-            for frame in codec.decode(packet):  # type: ignore[attr-defined]  # pyright: ignore[reportAttributeAccessIssue]  # ty: ignore[missing-attribute]
-                last = frame.to_ndarray(format="bgr24")
-        return last
-
     # -- control -------------------------------------------------------------
 
     async def send_control(self, payload: bytes) -> None:
@@ -495,50 +656,55 @@ class ScrcpySession:
             self.close()
             raise ScrcpyError(f"control socket send failed on device {self._serial!r}: {e}") from e
 
-    async def tap(self, x: int, y: int, screen_width: int, screen_height: int) -> None:
+    async def tap(self, x: int, y: int, screen_width: int, screen_height: int) -> int:
         """Inject a tap (ACTION_DOWN then ACTION_UP with pointer id -1).
 
         Both messages are written in a single socket send: the server parses
         the control stream sequentially, so pipelining is wire-safe and saves
         one thread hop plus one lock acquisition per tap.
+
+        Returns the frame baseline: the ``frame_seq`` sampled immediately
+        before the send, so callers observe frames newer than it as effects
+        of this tap (the pre/post ordering is the method's contract, not the
+        caller's responsibility).
         """
+        baseline = self.frame_seq
         down = encode_inject_touch(ACTION_DOWN, pointer_id=-1, x=x, y=y, screen_width=screen_width, screen_height=screen_height)
         up = encode_inject_touch(ACTION_UP, pointer_id=-1, x=x, y=y, screen_width=screen_width, screen_height=screen_height)
         await self.send_control(down + up)
+        return baseline
 
-    async def press_key(self, keycode: int, meta_state: int = 0) -> None:
-        """Inject a key press (ACTION_DOWN then ACTION_UP), pipelined like tap."""
+    async def press_key(self, keycode: int, meta_state: int = 0) -> int:
+        """Inject a key press (ACTION_DOWN then ACTION_UP), pipelined like tap.
+
+        Returns the frame baseline sampled before the send (see :meth:`tap`).
+        """
+        baseline = self.frame_seq
         down = encode_inject_keycode(ACTION_DOWN, keycode, meta_state=meta_state)
         up = encode_inject_keycode(ACTION_UP, keycode, meta_state=meta_state)
         await self.send_control(down + up)
+        return baseline
 
-    async def set_screen_power(self, on: bool) -> None:
-        """Turn the device screen on or off via the control channel."""
+    async def set_screen_power(self, on: bool) -> int:
+        """Turn the device screen on or off via the control channel.
+
+        Returns the frame baseline sampled before the send (see :meth:`tap`).
+        """
+        baseline = self.frame_seq
         await self.send_control(encode_set_display_power(on))
+        return baseline
 
     # -- teardown --------------------------------------------------------------
 
     def close(self) -> None:
-        """Tear down sockets and the on-device server process."""
-        with self._lock:
-            self._closed = True
-        if self._reader_scope is not None:
-            # the reader task exits at its next checkpoint (recv/send await)
-            self._reader_scope.cancel()
-        for sock in (self._video_sock, self._control_sock):
-            if sock is not None:
-                try:
-                    sock.close()
-                except OSError:
-                    pass
-        self._video_sock = None
+        """Tear down the control socket, the worker thread and the on-device server."""
+        self._closed = True
         self._control_sock = None
-        if self._server_proc_conn is not None:
-            try:
-                self._server_proc_conn.close()  # closing the adb shell kills app_process
-            except OSError:
-                pass
-            self._server_proc_conn = None
+        if self._worker is not None:
+            # flags + shutdown only; the worker thread closes its own fd
+            self._worker.stop()
+            self._worker = None
+        self._kill_server()
 
 
 # --- per-serial registry ---------------------------------------------------------
