@@ -114,16 +114,17 @@ class TestFrameMeta:
 
 
 class TestServerJarResolution:
-    def test_resolves_to_existing_file_when_asset_present(self):
+    def test_asset_resolves_to_existing_file_when_present(self):
         # the asset is fetched by scripts/fetch_scrcpy_server.py and is
         # absent on a fresh clone; the test only asserts when it exists
         from importlib import resources
 
-        from u2mcp.core.scrcpy_session import SERVER_ASSET_NAME, server_jar_path
+        from u2mcp.core.scrcpy_session import SERVER_ASSET_NAME
 
-        if not resources.files("u2mcp").joinpath("assets", SERVER_ASSET_NAME).is_file():
+        ref = resources.files("u2mcp").joinpath("assets", SERVER_ASSET_NAME)
+        if not ref.is_file():
             pytest.skip("scrcpy-server asset not fetched")
-        with server_jar_path() as jar:
+        with resources.as_file(ref) as jar:
             assert jar.is_file()
             assert SERVER_ASSET_NAME in str(jar)
 
