@@ -17,11 +17,8 @@ import socket
 import struct
 import threading
 import time
-from collections.abc import Generator
-from contextlib import contextmanager
 from dataclasses import dataclass
 from importlib import resources
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 import adbutils
@@ -42,7 +39,6 @@ __all__ = (
     "encode_set_display_power",
     "get_scrcpy_session",
     "parse_frame_meta",
-    "server_jar_path",
 )
 
 # --- wire format constants (scrcpy-server v3.1) -------------------------------
@@ -94,19 +90,6 @@ REMOTE_JAR_PATH = f"/data/local/tmp/u2mcp/{SERVER_ASSET_NAME}"
 
 class ScrcpyError(RuntimeError):
     """Raised when a scrcpy-server session cannot be established or used."""
-
-
-@contextmanager
-def server_jar_path() -> Generator[Path]:
-    """Yield the bundled scrcpy-server jar as a real filesystem path.
-
-    ``importlib.resources.as_file`` provides a ``Path`` usable inside the
-    context; when the resource was extracted from e.g. a zip file, exiting
-    the context cleans up the temporary file, so the consumer must finish
-    using the path (e.g. ``adb push``) before leaving the context.
-    """
-    with resources.as_file(resources.files("u2mcp").joinpath("assets", SERVER_ASSET_NAME)) as path:
-        yield path
 
 
 # --- control message encoders (pure functions, byte-exact) ---------------------
@@ -258,7 +241,10 @@ class ScrcpySession:
                 "Install with `uv sync --extra vision` or `uv tool install ... --extra vision`."
             ) from e
 
-        with server_jar_path() as jar:
+        # as_file yields the real path for filesystem layouts and cleans up
+        # any temp extraction (zipped resources) on exit; the push must
+        # therefore happen inside the context
+        with resources.as_file(resources.files("u2mcp").joinpath("assets", SERVER_ASSET_NAME)) as jar:
             self._adb.push(str(jar), REMOTE_JAR_PATH)
         self._spawn_server()
 
