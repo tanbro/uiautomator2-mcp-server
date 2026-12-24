@@ -23,6 +23,8 @@ from typing import TYPE_CHECKING
 
 import adbutils
 
+from .. import version
+
 if TYPE_CHECKING:
     import numpy as np  # runtime dep of the optional `vision` extra
 
@@ -199,6 +201,7 @@ class ScrcpySession:
         self._server_proc_conn: adbutils.AdbConnection | None = None  # adb shell running app_process
         self._reader_thread: threading.Thread | None = None
         self._closed = False
+        self._dead_reason: str | None = None  # why the reader loop stopped, if it did
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -231,20 +234,24 @@ class ScrcpySession:
             and self._control_sock is not None
         )
 
+    @property
+    def dead_reason(self) -> str | None:
+        """Why the video reader loop stopped, or None if it is running."""
+        return self._dead_reason
+
     def start(self) -> None:
         """Push the server jar, spawn it, connect both sockets and start decoding."""
         try:
             import av  # noqa: F401  (heavy import; only needed to decode)
         except ImportError as e:
-            raise ScrcpyError(
-                "PyAV is required for the scrcpy video channel. "
-                "Install with `uv sync --extra vision` or `uv tool install ... --extra vision`."
-            ) from e
+            raise ScrcpyError("PyAV is required for the scrcpy video channel.") from e
 
-        # as_file yields the real path for filesystem layouts and cleans up
-        # any temp extraction (zipped resources) on exit; the push must
-        # therefore happen inside the context
-        with resources.as_file(resources.files("u2mcp").joinpath("assets", SERVER_ASSET_NAME)) as jar:
+        # as_file yields the real path for filesystem layouts and cleans up any temp extraction (zipped resources) on exit;
+        # the push must therefore happen inside the context.
+        package = version.__package__
+        if package is None:
+            raise RuntimeError("package is None")
+        with resources.as_file(resources.files(package).joinpath("assets", SERVER_ASSET_NAME)) as jar:
             self._adb.push(str(jar), REMOTE_JAR_PATH)
         self._spawn_server()
 
@@ -326,7 +333,7 @@ class ScrcpySession:
         if control_sock.recv(1) != b"\x00":
             raise ScrcpyError(f"scrcpy control handshake failed on device {self._serial!r}")
 
-    def _recv_exact(self, sock, size: int) -> bytes:
+    def _recv_exact(self, sock: socket.socket, size: int) -> bytes:
         chunks: list[bytes] = []
         remaining = size
         while remaining > 0:
@@ -341,6 +348,8 @@ class ScrcpySession:
 
     def _read_video_loop(self) -> None:
         sock = self._video_sock
+        if sock is None:
+            return  # not started; nothing to read
         try:
             import av
 
@@ -355,10 +364,11 @@ class ScrcpySession:
                         with self._lock:
                             self._latest_bgr = bgr
                             self._frame_seq += 1
-        except (OSError, ScrcpyError, MemoryError):
-            pass  # socket closed or session torn down; session is dead now
-        except Exception:  # noqa: BLE001, S110 - decode failures must not crash the process; session is dead now
-            pass
+        except (OSError, ScrcpyError, MemoryError) as e:
+            # socket closed or session torn down; session is dead now
+            self._dead_reason = f"{type(e).__name__}: {e}"
+        except Exception as e:  # noqa: BLE001 - decode failures must not crash the process; reason is recorded
+            self._dead_reason = f"{type(e).__name__}: {e}"
 
     # -- control -------------------------------------------------------------
 
@@ -400,14 +410,14 @@ class ScrcpySession:
         """Tear down sockets and the on-device server process."""
         with self._lock:
             self._closed = True
-        for attr in ("_video_sock", "_control_sock"):
-            sock = getattr(self, attr, None)
+        for sock in (self._video_sock, self._control_sock):
             if sock is not None:
                 try:
                     sock.close()
                 except OSError:
                     pass
-                setattr(self, attr, None)
+        self._video_sock = None
+        self._control_sock = None
         if self._server_proc_conn is not None:
             try:
                 self._server_proc_conn.close()  # closing the adb shell kills app_process
@@ -418,44 +428,72 @@ class ScrcpySession:
 
 # --- per-serial registry ---------------------------------------------------------
 
-_sessions: dict[str, ScrcpySession] = {}
-_sessions_lock = threading.Lock()
+
+@dataclass
+class _SessionEntry:
+    """Per-serial slot so concurrent device access never serializes globally."""
+
+    lock: threading.Lock  # held across start(), which may take up to connect_timeout
+    session: ScrcpySession | None = None
+
+
+_entries: dict[str, _SessionEntry] = {}
+_entries_lock = threading.Lock()  # guards the registry dict only
 
 
 def get_scrcpy_session(
     serial: str,
     adb_device: adbutils.AdbDevice | None = None,
-    **kwargs,
+    max_size: int = 0,
+    max_fps: int = 30,
+    video_bit_rate: int = 8_000_000,
+    connect_timeout: float = 15.0,
 ) -> ScrcpySession:
     """Get or create the scrcpy session for a serial; reconnects dead sessions."""
-    with _sessions_lock:
-        session = _sessions.get(serial)
-        if session is not None and session.is_alive():
-            return session
-        if session is not None:
-            session.close()
+    with _entries_lock:
+        entry = _entries.get(serial)
+        if entry is None:
+            entry = _SessionEntry(lock=threading.Lock())
+            _entries[serial] = entry
+    with entry.lock:
+        if entry.session is not None and entry.session.is_alive():
+            return entry.session
+        if entry.session is not None:
+            entry.session.close()
         if adb_device is None:
             adb_device = adbutils.adb.device(serial)
-        session = ScrcpySession(serial, adb_device, **kwargs)
-        session.start()
-        _sessions[serial] = session
-        return session
+        entry.session = ScrcpySession(
+            serial,
+            adb_device,
+            max_size=max_size,
+            max_fps=max_fps,
+            video_bit_rate=video_bit_rate,
+            connect_timeout=connect_timeout,
+        )
+        entry.session.start()
+        return entry.session
 
 
 def close_scrcpy_session(serial: str) -> bool:
     """Close the session for a serial. Returns True if a session existed."""
-    with _sessions_lock:
-        session = _sessions.pop(serial, None)
-    if session is None:
+    with _entries_lock:
+        entry = _entries.pop(serial, None)
+    if entry is None:
         return False
-    session.close()
+    with entry.lock:
+        if entry.session is not None:
+            entry.session.close()
+        entry.session = None
     return True
 
 
 def close_all_sessions() -> None:
     """Close every active session (used on server shutdown)."""
-    with _sessions_lock:
-        sessions = list(_sessions.values())
-        _sessions.clear()
-    for session in sessions:
-        session.close()
+    with _entries_lock:
+        entries = list(_entries.values())
+        _entries.clear()
+    for entry in entries:
+        with entry.lock:
+            if entry.session is not None:
+                entry.session.close()
+            entry.session = None
