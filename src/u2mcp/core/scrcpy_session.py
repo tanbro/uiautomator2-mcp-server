@@ -17,12 +17,10 @@ import socket
 import struct
 import threading
 import time
-from collections.abc import Generator
-from contextlib import contextmanager
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import adbutils
 
@@ -96,22 +94,16 @@ class ScrcpyError(RuntimeError):
     """Raised when a scrcpy-server session cannot be established or used."""
 
 
-@contextmanager
-def server_jar_path() -> Generator[Path]:
-    """Resolve the bundled scrcpy-server jar to a real filesystem path.
+def server_jar_path() -> Path:
+    """Resolve the bundled scrcpy-server jar to a filesystem path.
 
     Uses the standard ``importlib.resources`` interface so every packaging
-    layout works: source tree, wheel, and zipped packages (``as_file``
-    extracts to a temporary path for the duration of the context).
+    layout works: source tree, wheel, and frozen bundles alike.
     """
-    ref = resources.files("u2mcp").joinpath("assets", SERVER_ASSET_NAME)
-    if not ref.is_file():
-        raise ScrcpyError(
-            f"{SERVER_ASSET_NAME} not found. Run `python scripts/fetch_scrcpy_server.py` "
-            "to download it, or reinstall the package with its data files."
-        )
-    with resources.as_file(ref) as path:
-        yield path
+    # as_file is typed as a context manager (for zipped packages it extracts
+    # to a temp file); for filesystem-backed resources it yields the real
+    # path directly, which is the only layout this project ships.
+    return cast(Path, resources.as_file(resources.files("u2mcp").joinpath("assets", SERVER_ASSET_NAME)))
 
 
 # --- control message encoders (pure functions, byte-exact) ---------------------
@@ -263,8 +255,7 @@ class ScrcpySession:
                 "Install with `uv sync --extra vision` or `uv tool install ... --extra vision`."
             ) from e
 
-        with server_jar_path() as jar:
-            self._adb.push(str(jar), REMOTE_JAR_PATH)
+        self._adb.push(str(server_jar_path()), REMOTE_JAR_PATH)
         self._spawn_server()
 
         deadline = time.monotonic() + self._connect_timeout
