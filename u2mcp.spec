@@ -1,5 +1,6 @@
 # -*- mode: python
 
+import importlib.util
 from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules, copy_metadata
@@ -9,13 +10,17 @@ from PyInstaller.utils.hooks import collect_data_files, collect_submodules, copy
 _jar = Path(SPECPATH) / "src" / "u2mcp" / "assets" / "scrcpy-server-v3.1"
 server_datas = [(str(_jar), "u2mcp/assets")] if _jar.is_file() else []
 
+# Vision runtime deps (`vision` extra) imported inside functions / under TYPE_CHECKING
+# only, so static analysis cannot see them; declare explicitly when installed.
+vision_imports = [name for name in ("av", "numpy") if importlib.util.find_spec(name) is not None]
+
 a = Analysis(  # type: ignore  # noqa: F821
     ["main.py"],
     datas=copy_metadata("uiautomator2-mcp-server", recursive=True)
         + collect_data_files("u2mcp")
         + collect_data_files("adbutils")
         + server_datas,
-    hiddenimports=collect_submodules("u2mcp.tools"),
+    hiddenimports=collect_submodules("u2mcp.tools") + vision_imports,
     excludes=[
         "mypy",
         "mypyc",
