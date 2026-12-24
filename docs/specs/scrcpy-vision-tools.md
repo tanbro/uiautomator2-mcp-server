@@ -18,9 +18,9 @@
 - `scenedetect`（自带 `opencv-python-headless`、`numpy` 依赖）—— 画面变化检测
 - `av`（PyAV）—— H.264 软解码
 
-`pyproject.toml`: `[project.optional-dependencies] vision = [...]`。vision 工具在导入时检测依赖缺失，返回 `ToolError` 提示 `uv tool install ... --extra vision` 或 `uv sync --extra vision`。
+`pyproject.toml`: `[project.optional-dependencies] vision = ["av", "numpy"]`（PyAV 15 不再自带 numpy，而 `frame.to_ndarray` 运行时需要）。依赖缺失时工具返回 `ToolError`（不含安装指引，保持报错精简）。
 
-`u2mcp.spec`（PyInstaller）暂不打包含 av/cv2（单文件可执行不带 vision extra）；scrcpy-server jar 加入 `datas`。
+CI 与打包：static-check job 以 `uv sync --dev --extra vision` 安装可选依赖供静态分析；release 的 PyInstaller 构建同样先装 `vision` extra 并 fetch jar，spec 中将 `av`/`numpy` 声明为 `hiddenimports`（函数内 / `TYPE_CHECKING` 导入静态扫描不可见）。
 
 ## 新增模块（src/u2mcp/）
 
@@ -30,14 +30,15 @@
 
 ### core/scrcpy_session.py — ScrcpySession
 
-单设备双通道管理，每 serial 至多一个实例（复用 `devmgr` 风格的按 serial 注册表 + anyio Lock）。
+单设备双通道管理，每 serial 至多一个实例（按 serial 注册表 + 每 serial 一把 `threading.Lock`，registry 锁只护字典、绝不横跨建连）。session 为纯线程模型，不用 asyncio 原语。
 
-- 建连流程：取 `AdbDevice` → `adb push` server jar → `adb forward` 本地端口 → 打开 video / control 两条 socket → 发送握手（scrcpy protocol）→ 校验 device meta 与 server 版本。
-- 守护线程：video socket 拆包 → PyAV 解码为 BGR ndarray → 维护 `_latest_bgr` 与单调递增 `_frame_seq`。仅在解码成功时推进 `_frame_seq`。
-- control socket：按 scrcpy-server v3.1 协议封包 `inject_touch` / `inject_keycode` / `set_screen_power`；封包函数为纯函数，逐字节单元测试（含字节序、action code、pointer id）。
-- 竞态规避契约：发包前记录当前 `_frame_seq` 为 baseline，返回给上层（sampler 用 baseline 之后的首帧作窗口起点）。
-- 断连恢复：socket 读异常时置 session 为 dead，下次工具调用重建；清理 forward 端口。
-- 生命周期：引用计数（参照 `devmgr.DeviceEntry.counter`），无人使用且空闲超时后自动关闭；`background.py` 全局任务组内托管。
+- 建连流程：取 `AdbDevice` → `adb push` server jar（`importlib.resources.as_file` 解析资产，push 在 context 内完成）→ 经 adb transport 直连 `localabstract:scrcpy`（**不用 `adb forward`**，无需端口清理）→ 打开 video / control 两条 socket（`tunnel_forward` + 每条 socket 消费 1 字节 dummy）→ 读 64B device meta + 12B codec meta。
+- 守护线程：video socket 拆包 → PyAV 解码为 BGR ndarray → 维护 `_latest_bgr` 与单调递增 `_frame_seq`。仅在解码成功时推进 `_frame_seq`；线程停止时记录 `dead_reason` 供诊断。
+- control socket：按 scrcpy-server v3.1 协议封包 `inject_touch` / `inject_keycode` / `set_screen_power`；封包函数为纯函数，逐字节单元测试（含字节序、action code、pointer id、u16 定点压力 `f*2^16` 截断、i64 帧头符号位标志）。
+- 竞态规避契约：发包前记录当前 `_frame_seq` 为 baseline，返回给上层（sampler 用 baseline 之后的首帧作窗口起点）。**PR 2 实现处**。
+- 断连恢复：video 读异常（reader 线程退出）或 control 发送失败均使 session 失效，下次 `get_scrcpy_session()` 调用重建。
+- 生命周期：**PR 3 接入工具时**再实现引用计数与空闲超时自动关闭（`background.py` 托管）；当前由 registry 显式 `close_*` 管理。
+- server 版本校验：当前版本由命令行参数单向钉死（jar 资产与 `SCRCPY_SERVER_VERSION` 同源）；握手后的双向版本校验作为 PR 2 增强项。
 
 ### core/vision_sampler.py — VisionSampler
 
