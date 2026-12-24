@@ -1,22 +1,25 @@
-"""scrcpy-server session management: dual-channel (video/control) per device.
+"""scrcpy-server connection management: one attachment per device.
 
 Pushes a bundled scrcpy-server jar to the device, spawns it via `app_process`,
 then talks to it over two adb-transported sockets. The split is **by channel,
 not by thread** (ADR-0001):
 
 - video channel (bulk, self-paced H.264 stream): owned WHOLESALE by one
-  dedicated blocking thread per session (`_VideoWorker`, pure stdlib — it
+  dedicated blocking thread per connection (`_VideoWorker`, pure stdlib — it
   must never import anyio). The worker owns the video socket lifecycle from
   handoff to death, including the video-side handshake and PyAV decoding.
   Pacing needs no queue: a slow decoder simply reads slower and the server
   is backpressured by TCP.
-- control channel (discrete, latency-sensitive): stays on the event loop,
-  written through the async `sendall` primitive (its only residual async
-  recv is the 1-byte handshake dummy via `recv_exact`).
+- control channel (discrete, latency-sensitive): one blocking socket behind
+  a thread-safe ``_ControlSender`` — the async facade hops to a worker
+  thread for sends, tasks use the same sender synchronously via
+  :class:`~u2mcp.core.scrcpy_tasks.TaskContext`, and one ``threading.Lock``
+  serializes both onto the wire. Its only async recv is the 1-byte
+  handshake dummy via `recv_exact`.
 
 Ownership boundary: everything BEFORE the video socket is handed to the
 worker is provisioning (`_ensure_server_jar`, `_spawn_server`,
-`_open_channels`) and belongs to `ScrcpySession.start()`, run via
+`_open_channels`) and belongs to `ScrcpyConnection.start()`, run via
 `anyio.to_thread` (adbutils has no async API). The worker's ownership starts
 at socket handoff and ends when the thread closes its own socket.
 
@@ -40,20 +43,21 @@ import anyio
 from anyio import Lock, to_thread
 
 from .. import version
+from .scrcpy_tasks import TaskContext
 
 if TYPE_CHECKING:
     import av
     import numpy as np  # runtime dep of the optional `vision` extra
 
-    from .video_tasks import TaskResult, VideoTask
+    from .scrcpy_tasks import ScrcpyTask, TaskResult
 
 __all__ = (
     "SCRCPY_SERVER_VERSION",
+    "ScrcpyConnection",
     "ScrcpyError",
-    "ScrcpySession",
-    "close_all_sessions",
-    "close_scrcpy_session",
-    "get_scrcpy_session",
+    "close_all_connections",
+    "close_scrcpy_connection",
+    "get_scrcpy_connection",
 )
 
 # --- wire format constants (scrcpy-server v3.1) -------------------------------
@@ -163,24 +167,6 @@ async def recv_exact(sock: socket.socket, size: int) -> bytes:
     return b"".join(chunks)
 
 
-async def sendall(sock: socket.socket, data: bytes) -> None:
-    """Send all of ``data`` to a nonblocking socket, yielding while it is full.
-
-    Same error contract as :func:`recv_exact`: transport failures surface
-    as ``ScrcpyError``.
-    """
-    view = memoryview(data)
-    while view:
-        await anyio.wait_writable(sock)
-        try:
-            sent = sock.send(view)
-        except BlockingIOError:
-            continue  # readiness race; wait again
-        except OSError as e:
-            raise ScrcpyError(f"socket send failed: {e}") from e
-        view = view[sent:]
-
-
 # --- control message encoders (pure functions, byte-exact) ---------------------
 
 
@@ -249,6 +235,32 @@ def parse_frame_meta(meta: bytes) -> tuple[int, int, bool, bool]:
     return pts_and_flags, size, is_config, is_key_frame
 
 
+# --- control sender (blocking socket + one lock shared by async and tasks) -------
+
+
+class _ControlSender:
+    """Thread-safe sender serializing the control channel onto one wire.
+
+    The control socket runs in bounded-blocking mode (a stall is an error,
+    not a way of life): ``sendall`` on a timeout socket raises instead of
+    hanging. The async facade hops to a worker thread for its sends; tasks
+    call the same object synchronously from ``run(ctx)`` — the lock makes
+    both paths wire-sequential, so messages can never interleave.
+    """
+
+    def __init__(self, sock: socket.socket, send_timeout: float = 5.0) -> None:
+        self._sock = sock
+        self._lock = threading.Lock()
+        sock.settimeout(send_timeout)
+
+    def send(self, payload: bytes) -> None:
+        with self._lock:
+            try:
+                self._sock.sendall(payload)
+            except OSError as e:
+                raise ScrcpyError(f"control socket send failed: {e}") from e
+
+
 # --- video worker (pure stdlib; owns the video socket from handoff to death) ----
 
 
@@ -269,7 +281,7 @@ class _VideoWorker:
     ``shutdown()``s the socket; the thread itself closes the fd (closing a
     socket another thread is blocked receiving on is undefined behavior on
     Windows). This class is an internal seam: tests drive it synchronously
-    through a socketpair; callers only ever see the ``ScrcpySession`` façade.
+    through a socketpair; callers only ever see the ``ScrcpyConnection`` façade.
     """
 
     def __init__(self, serial: str) -> None:
@@ -285,7 +297,7 @@ class _VideoWorker:
         self._ready = False  # handshake completed
         self._stop_flag = False  # intentional stop; suppresses error recording
         self._task_guard = threading.Lock()
-        self._active_task: VideoTask | None = None  # single active task; facade serializes
+        self._active_task: ScrcpyTask | None = None  # single active task; facade serializes
 
     # -- control surface (sync, called from the façade) -------------------------
 
@@ -344,7 +356,7 @@ class _VideoWorker:
 
     # -- task surface (sync, called from the façade) ------------------------------
 
-    def submit_task(self, task: VideoTask, deadline: float) -> None:
+    def submit_task(self, task: ScrcpyTask, deadline: float) -> None:
         """Activate a task; decoded frames are dispatched to it until done."""
         with self._task_guard:
             if self._stop_flag or not self.is_running():
@@ -476,16 +488,19 @@ class _VideoWorker:
         return last
 
 
-# --- session -------------------------------------------------------------------
+# --- connection -----------------------------------------------------------------
 
 
-class ScrcpySession:
-    """Single-device scrcpy-server session with video decode and control send.
+class ScrcpyConnection:
+    """Single-device scrcpy-server attachment with video decode and control send.
 
     One live attachment of this process to the scrcpy-server on a device
     (device-scoped, never request-scoped); nothing to do with MCP client
-    sessions. Callers obtain instances only through
-    :func:`get_scrcpy_session` and never construct or close one directly
+    sessions. It is the solidified Connection manager of the design (see
+    the spec): fixed around physics only, with per-action work expressed as
+    :class:`~u2mcp.core.scrcpy_tasks.ScrcpyTask` subclasses run through
+    :meth:`run_task`. Callers obtain instances only through
+    :func:`get_scrcpy_connection` and never construct or close one directly
     (except an explicit ``vision_session_close``).
     """
 
@@ -506,10 +521,10 @@ class ScrcpySession:
         self._video_bit_rate = video_bit_rate
         self._connect_timeout = connect_timeout
 
-        self._control_lock = Lock()  # serializes control sends across tasks
-        self._task_lock = Lock()  # single active video task per session; callers queue here
+        self._task_lock = Lock()  # single active task per connection; callers queue here
         self._worker: _VideoWorker | None = None
         self._control_sock: socket.socket | None = None
+        self._control_sender: _ControlSender | None = None
         self._server_proc_conn: adbutils.AdbConnection | None = None  # adb shell running app_process
         self._closed = False
 
@@ -559,7 +574,9 @@ class ScrcpySession:
                 pass
             else:
                 if worker.error() is not None:
-                    raise ScrcpyError(f"scrcpy session for {self._serial!r} died while waiting for a frame: {worker.error()}")
+                    raise ScrcpyError(
+                        f"scrcpy connection for {self._serial!r} died while waiting for a frame: {worker.error()}"
+                    )
                 seq = worker.seq()
                 if seq > after_seq:
                     got, frame = worker.snapshot()
@@ -570,35 +587,61 @@ class ScrcpySession:
                 raise TimeoutError(f"no frame newer than {after_seq} within {timeout}s on device {self._serial!r}")
             await anyio.sleep(min(0.005, remaining))
 
-    async def run_task(self, task: VideoTask, timeout: float) -> TaskResult:
-        """Run a video task on the Connection; return its outcome.
+    async def run_task(self, task: ScrcpyTask, timeout: float) -> TaskResult:
+        """Run one task on the Connection; return its outcome.
 
-        The task receives decoded frames from the Connection thread until it
-        finishes, expires at its deadline, or fails — then its ``result()``
-        is returned. ``timeout`` is the wall-clock ceiling (the task's own
-        window may end sooner). Exactly one task runs at a time: concurrent
-        callers serialize on the per-session task lock.
+        First the task's ``run(ctx)`` control phase executes (off the event
+        loop, via the shared control sender); then decoded frames are
+        dispatched to ``on_frame`` until the task finishes, expires at its
+        deadline, or fails — then its ``result()`` is returned. ``timeout``
+        is the wall-clock ceiling (the task's own window may end sooner).
+        Exactly one task runs at a time: concurrent callers serialize on the
+        per-connection task lock.
         """
         async with self._task_lock:
             worker = self._worker
             if worker is None or not self.is_alive():
-                raise ScrcpyError(f"scrcpy session for {self._serial!r} is not running")
+                raise ScrcpyError(f"scrcpy connection for {self._serial!r} is not running")
             deadline = time.monotonic() + timeout
             worker.submit_task(task, deadline)
             try:
+                try:
+                    # control phase off the event loop: it shares the
+                    # blocking control socket with the facade's own sends
+                    await to_thread.run_sync(task.run, self._task_context())
+                except Exception as e:  # noqa: BLE001 - a failed control phase is a task failure, not a crash
+                    task.fail(e)
                 while True:
                     if worker.error() is not None:
-                        raise ScrcpyError(f"scrcpy session for {self._serial!r} died while running a task: {worker.error()}")
+                        raise ScrcpyError(f"scrcpy connection for {self._serial!r} died while running a task: {worker.error()}")
                     if task.done():
                         return task.result()
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         worker.cancel_task()
-                        raise TimeoutError(f"video task did not finish within {timeout}s on device {self._serial!r}")
+                        raise TimeoutError(f"scrcpy task did not finish within {timeout}s on device {self._serial!r}")
                     await anyio.sleep(min(0.005, remaining))
             finally:
                 # never leave a stale task blocking the next submit
                 worker.cancel_task()
+
+    def _task_context(self) -> TaskContext:
+        """Build the TaskContext for the task being run (caller holds ``_task_lock``)."""
+        sender = self._control_sender
+        if sender is None:
+            raise ScrcpyError(f"scrcpy connection for {self._serial!r} has no control channel")
+        worker = self._worker
+        return TaskContext(
+            control=sender,
+            baseline_fn=lambda: worker.seq() if worker is not None else 0,
+            video_size_fn=self._video_size,
+        )
+
+    def _video_size(self) -> tuple[int, int] | None:
+        meta = self.video_meta
+        if meta is None:
+            return None
+        return meta.width, meta.height
 
     async def start(self) -> None:
         """Provision the server, connect both channels and start decoding."""
@@ -657,6 +700,9 @@ class ScrcpySession:
             raise ScrcpyError(f"scrcpy handshake failed on device {self._serial!r}: {e}") from e
 
         self._control_sock = control_sock
+        # after the handshake the control socket becomes bounded-blocking:
+        # all later sends go through the shared _ControlSender
+        self._control_sender = _ControlSender(control_sock)
 
     def _kill_server(self) -> None:
         conn = self._server_proc_conn
@@ -726,15 +772,15 @@ class ScrcpySession:
 
     async def send_control(self, payload: bytes) -> None:
         """Send a pre-encoded control message; raises ScrcpyError if dead."""
-        sock = self._control_sock
-        if sock is None or self._closed:
-            raise ScrcpyError(f"scrcpy session for {self._serial!r} is not running")
+        sender = self._control_sender
+        if sender is None or self._closed:
+            raise ScrcpyError(f"scrcpy connection for {self._serial!r} is not running")
         try:
-            async with self._control_lock:
-                await sendall(sock, payload)
+            # the blocking control socket must not stall the event loop
+            await to_thread.run_sync(sender.send, payload)
         except ScrcpyError as e:
-            # a dead control channel invalidates the whole session; tear it
-            # down so the next get_scrcpy_session() call rebuilds cleanly
+            # a dead control channel invalidates the whole connection; tear
+            # it down so the next get_scrcpy_connection() call rebuilds cleanly
             self.close()
             raise ScrcpyError(f"control socket send failed on device {self._serial!r}: {e}") from e
 
@@ -782,6 +828,7 @@ class ScrcpySession:
         """Tear down the control socket, the worker thread and the on-device server."""
         self._closed = True
         self._control_sock = None
+        self._control_sender = None
         if self._worker is not None:
             # flags + shutdown only; the worker thread closes its own fd
             self._worker.stop()
@@ -793,26 +840,26 @@ class ScrcpySession:
 
 
 @dataclass
-class _SessionEntry:
+class _ConnectionEntry:
     """Per-serial slot so concurrent device access never serializes globally."""
 
     lock: Lock  # async; held across start(), which may take up to connect_timeout
-    session: ScrcpySession | None = None
+    connection: ScrcpyConnection | None = None
 
 
-_entries: dict[str, _SessionEntry] = {}
+_entries: dict[str, _ConnectionEntry] = {}
 _entries_lock = threading.Lock()  # guards the registry dict only; never spans an await
 
 
-async def get_scrcpy_session(
+async def get_scrcpy_connection(
     serial: str,
     adb_device: adbutils.AdbDevice | None = None,
     max_size: int = 0,
     max_fps: int = 30,
     video_bit_rate: int = 8_000_000,
     connect_timeout: float = 15.0,
-) -> ScrcpySession:
-    """Get or create the scrcpy session for a serial; reconnects dead sessions.
+) -> ScrcpyConnection:
+    """Get or create the scrcpy connection for a serial; reconnects dead ones.
 
     Contract for callers: this call already retries internally until
     ``connect_timeout`` elapses, so callers MUST NOT retry on ``ScrcpyError``
@@ -822,16 +869,16 @@ async def get_scrcpy_session(
     with _entries_lock:
         entry = _entries.get(serial)
         if entry is None:
-            entry = _SessionEntry(lock=Lock())
+            entry = _ConnectionEntry(lock=Lock())
             _entries[serial] = entry
     async with entry.lock:
-        if entry.session is not None and entry.session.is_alive():
-            return entry.session
-        if entry.session is not None:
-            entry.session.close()
+        if entry.connection is not None and entry.connection.is_alive():
+            return entry.connection
+        if entry.connection is not None:
+            entry.connection.close()
         if adb_device is None:
             adb_device = adbutils.adb.device(serial)
-        session = ScrcpySession(
+        connection = ScrcpyConnection(
             serial,
             adb_device,
             max_size=max_size,
@@ -839,31 +886,31 @@ async def get_scrcpy_session(
             video_bit_rate=video_bit_rate,
             connect_timeout=connect_timeout,
         )
-        await session.start()
-        entry.session = session
-        return session
+        await connection.start()
+        entry.connection = connection
+        return connection
 
 
-async def close_scrcpy_session(serial: str) -> bool:
-    """Close the session for a serial. Returns True if a session existed."""
+async def close_scrcpy_connection(serial: str) -> bool:
+    """Close the connection for a serial. Returns True if one existed."""
     with _entries_lock:
         entry = _entries.pop(serial, None)
     if entry is None:
         return False
     async with entry.lock:
-        if entry.session is not None:
-            entry.session.close()
-        entry.session = None
+        if entry.connection is not None:
+            entry.connection.close()
+        entry.connection = None
     return True
 
 
-async def close_all_sessions() -> None:
-    """Close every active session (used on server shutdown)."""
+async def close_all_connections() -> None:
+    """Close every active connection (used on server shutdown)."""
     with _entries_lock:
         entries = list(_entries.values())
         _entries.clear()
     for entry in entries:
         async with entry.lock:
-            if entry.session is not None:
-                entry.session.close()
-            entry.session = None
+            if entry.connection is not None:
+                entry.connection.close()
+            entry.connection = None

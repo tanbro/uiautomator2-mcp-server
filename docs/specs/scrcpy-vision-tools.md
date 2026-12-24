@@ -8,7 +8,7 @@
 - 面向回合制通用 Agent 的"动作 → 观察窗口 → 多场景截图路径"闭环，不做端到端实时双工。
 - **新增独立的 `vision` 工具组**，不修改任何现有工具。现有 `tools/scrcpy.py`（启动本机 scrcpy GUI 客户端）与本 spec 无关，保持不动。
 - **不做 hybrid controller**。scrcpy 控制通道（tap/key）与 uiautomator2 各自独立工作；vision 工具组的触控/按键走 scrcpy control，不回落 u2。文本输入等本版不提供（后续如需，另行考虑）。
-- ADB 传输复用：`ScrcpySession` 优先从 `devmgr` 已有连接取 `device.adb_device`（`u2.Device.adb_device` 即 adbutils `AdbDevice`，已有 `shell2` 使用先例，见 `tools/device.py:98`）；无 u2 连接时直接 `adbutils.adb.device(serial)` 建立独立连接。这样既共享连接又不必强依赖 u2 初始化。
+- ADB 传输复用：`ScrcpyConnection` 优先从 `devmgr` 已有连接取 `device.adb_device`（`u2.Device.adb_device` 即 adbutils `AdbDevice`，已有 `shell2` 使用先例，见 `tools/device.py:98`）；无 u2 连接时直接 `adbutils.adb.device(serial)` 建立独立连接。这样既共享连接又不必强依赖 u2 初始化。
 - **不提供图像拼图/宫格**，只返回按场景切分的单帧截图路径列表。
 
 ## 依赖
@@ -28,14 +28,14 @@ CI 与打包：static-check job 以 `uv sync --dev --extra vision` 安装可选�
 
 内置 scrcpy-server v3.1 单文件 jar。**jar 是二进制资产，不进 git**：运行 `python scripts/fetch_scrcpy_server.py`（含 sha256 校验）下载到 `src/u2mcp/assets/`。该路径已 gitignore；存在时作为 package data 打进 sdist/wheel（`[tool.setuptools.package-data]`），PyInstaller spec 按存在与否条件加入 `datas`。运行时 `adb push` 到 `/data/local/tmp`，版本在握手后校验。
 
-### core/scrcpy_session.py — ScrcpySession
+### core/scrcpy_connection.py — ScrcpyConnection
 
 > 决策依据见 ADR-0001（`docs/adr/0001-scrcpy-video-channel-owns-a-dedicated-blocking-thread.md`）；本节是其落地细节。
 
 单设备双通道管理，每 serial 至多一个实例（按 serial 注册表 + 每 serial 一把 `anyio.Lock`，registry 用 threading.Lock 只护字典、绝不横跨建连）。公共 API 为 async（AnyIO）。**按通道分界，不按线程分界**：
 
 - **video 通道整体进一个专用 native thread**（见下 `_VideoWorker`），它是持续批量流，收流速率由解码速率经 TCP 反压自然调节；
-- **control 通道留在事件循环**，async 直写：收发以最细粒度包装为 `recv_exact` / `sendall` 原语（基于 `anyio.wait_readable` / `wait_writable`，socket 为非阻塞模式，传输失败统一抛 `ScrcpyError`）。
+- **control 通道收敛到一个线程安全的 `_ControlSender`**（有限阻塞模式 socket + 一把 `threading.Lock`）：async 门面的发送经 `to_thread` 落到同一 sender，task 的 `run(ctx)` 同步调用同一 sender——两条路径在同一把锁下 wire 级串行，消息绝不交错。握手残余的 async 读只有 control dummy 的 1 字节 `recv_exact`（非阻塞 + `wait_readable`）；此后 control socket 转为有限阻塞（超时即报错，不为假想的并发把 control 写复杂化）。
 
 adbutils 传输操作（push/spawn/建连）无异步对应物，走 `to_thread.run_sync`；PyAV 解码是 CPU 密集 C 调用（FFmpeg `nogil` 段），随 video 线程执行。建连阶段可在 `connect_timeout` 内重试；**握手为终态**——server 已按对配对通道并消费 dummy 字节，握手失败/超时一律杀掉 server 进程并抛错，绝不重试（避免 wire 失步）。
 
@@ -47,7 +47,7 @@ adbutils 传输操作（push/spawn/建连）无异步对应物，走 `to_thread.
 2. `CodecContext` 只在线程内触碰，绝不跨线程共享；
 3. worker 不 import anyio（review 硬性检查点）；
 4. async 门面禁止触碰 video socket，一切 video 交互经 worker 同步接口或队列；
-5. tap/key 直写 control socket，**不经队列**——队列只承载对 worker 的编排指令，不为假想的对称性把数据路径塞进去（队列唤醒受 GIL 调度尾延迟影响，直写是几十 µs）。
+5. tap/key 经 `_ControlSender` 直写 control socket，**不经队列**——队列只承载对 worker 的编排指令，不为假想的对称性把数据路径塞进去（队列唤醒受 GIL 调度尾延迟影响，直写是几十 µs；sender 的锁串行化 async 门面与 task 两条路径）。
 6. **worker 所有权从 socket 移交开始**：移交之前的一切（ensure jar / spawn / 两条通道建立）是供给（provisioning），归属 `start()` 经 to_thread 调 adbutils——它们是一次性有界操作，不具 worker 服务的"持续流"特征；video socket 在 `_open_channels` 返回之前不存在，纪律 4 不受限于此。
 
 - 建连流程：取 `AdbDevice` → **stat-then-push** server jar：`_ensure_server_jar(adb)` 先 `adb.sync.exists(REMOTE_JAR_PATH)`（设备端 STAT，~一次 RTT），存在即跳过 push——路径内嵌版本号（升级即换路径）+ jar 内容由 fetch 脚本 sha256 钉死 + `u2mcp/` 子目录与桌面版 scrcpy 隔离，三者共同保证"存在即正确"，故可信任存在性；**禁止用进程内"已推过"内存缓存替代**（设备重启/换机/手动清理场景会拿着 flag 失败，stat 无状态自校验）→ 经 adb transport 直连 `localabstract:scrcpy`（**不用 `adb forward`**，无需端口清理）→ 打开 video / control 两条 socket（`tunnel_forward` + 每条 socket 消费 1 字节 dummy）→ 读 64B device meta + 12B codec meta。
@@ -56,7 +56,7 @@ adbutils 传输操作（push/spawn/建连）无异步对应物，走 `to_thread.
 - control socket：按 scrcpy-server v3.1 协议封包 `inject_touch` / `inject_keycode` / `set_screen_power`；封包函数为纯函数，逐字节单元测试（含字节序、action code、pointer id、u16 定点压力 `f*2^16` 截断、i64 帧头符号位标志）。
 - **竞态规避契约（PR 2 实现处）**：`tap` / `press_key` / `set_screen_power` 返回发包前采样的 `_frame_seq` 作为 baseline——时序约束（先读后发）由接口自身消解，调用方不可能用错。sampler 用 baseline 之后的首帧作窗口起点。
 - **测试面**：worker 的视频路径全部同步可测——测试线程喂 `socketpair` 字节、经队列发命令、断言 `snapshot()` / `error`；无 event loop、无协程时序。握手失败、流禁用（`codec_id < 0`）、EOF、坏帧头均为对 `worker.error` 的同步断言。
-- 断连恢复：video 读异常（worker 线程退出并记录 `dead_reason`）或 control 发送失败均使 session 失效，下次 `get_scrcpy_session()` 调用重建。
+- 断连恢复：video 读异常（worker 线程退出并记录 `dead_reason`）或 control 发送失败均使 connection 失效，下次 `get_scrcpy_connection()` 调用重建。
 - 生命周期：scrcpy 编码端只在屏幕内容变化时产帧，静止画面零解码零唤醒，idle 成本仅是一条休眠连接 + 解码器内存。**PR 3 接入工具时**再实现引用计数与空闲超时自动关闭；当前由 registry 显式 `close_*` 管理。
 - server 版本校验：当前版本由命令行参数单向钉死（jar 资产与 `SCRCPY_SERVER_VERSION` 同源）；握手后的双向版本校验作为 PR 2 增强项。
 - 性能基准（PR 2 验收，`slow` 标记）：合成 1080p H.264 码流（或真机 payload 回放）实测 `_decode_payload` 每帧耗时与 GIL 占空比，把"30 fps 跟得上"（估算单核利用率 10–25%、GIL 占空比 <1%）变成仓库里的数字。若将来 4K/60fps 不足，解法是 FFmpeg 多线程解码参数（PyAV `thread_count`），不是跨进程。
@@ -74,18 +74,19 @@ flowchart TB
     subgraph tools["MCP 工具（PR 3）"]
         T["tap_and_observe / observe_changes / …"]
     end
-    subgraph facade["ScrcpySession 门面（async）"]
-        F1["run_task(task, timeout)：提交 → 按截止轮询 result"]
+    subgraph facade["ScrcpyConnection 门面（async）"]
+        F1["run_task(task, timeout)：run(ctx) → 按截止轮询 result"]
         F2["per-serial async lock —— 任务级串行化"]
         F3["供给编排 / registry / 生命周期卫生"]
-        F4["control: tap / press_key / set_screen_power（async 直写，返回 baseline）"]
+        F4["control: tap / press_key / set_screen_power（经 _ControlSender，返回 baseline）"]
     end
     subgraph conn["Connection —— _VideoWorker 线程（固化，长活 = 与 server 的连接期）"]
         C1["常驻循环：recv 码流 → H.264 解码 → 帧分发"]
         C2["命令队列：start / stop / submit_task（词表随需求扩展）"]
         C3["snapshot：最新帧 + frame_seq（无任务时的最小原语）"]
     end
-    subgraph task["VideoTask（抽象 → 扩展点，PR 2）"]
+    subgraph task["ScrcpyTask（抽象 → 扩展点，PR 2）"]
+        K0["run(ctx)：控制相——tap 等动作；Control-only 任务在此完成"]
         K1["ObserveTask：ContentDetector + 变化帧 WebP + SceneEvent 列表"]
         K2["ScreenshotTask：baseline 后首帧 → 编码 → 路径"]
         K3["SettleProbeTask：连续 N 帧无变化 → settled"]
@@ -97,19 +98,25 @@ flowchart TB
     C1 -.->|"无任务：仅更新 snapshot"| C3
 ```
 
-#### VideoTask 抽象契约
+#### ScrcpyTask 抽象契约
+
+Task 是**一次 agent 动作**的抽象（action in → `TaskResult` out），**不假设视频**：scrcpy 能力面是 video / audio / control 任意组合——截图 = 纯 V，tap-then-observe = Control + V，注入文本 + 读剪贴板 = 纯 Control（根本不碰码流）。
 
 ```python
-class VideoTask(Protocol):
-    def on_frame(self, seq: int, frame: np.ndarray) -> None: ...  # 解码循环直供，逐帧
-    def expired(self, now: float) -> bool: ...                    # 窗口截止（时间驱动）
-    def finished(self) -> bool: ...                               # 任务自判完成（如截图命中）
-    def result(self) -> TaskResult: ...                           # 事件 / WebP 路径 / 状态
+class ScrcpyTask(ABC):
+    def run(self, ctx: TaskContext) -> None: ...  # 控制相，提交时调一次：ctx.send() 发 control、
+                                                  #   ctx.baseline()/video_size() 读流状态；
+                                                  #   Control-only 任务在此完成并 _finish
+    def on_frame(self, seq, frame) -> None: ...   # 视频钩子，解码循环直供逐帧；默认 no-op
+    def expired(self, now: float) -> bool: ...    # 窗口截止（时间驱动）
+    def finished(self) -> bool: ...               # 任务自判完成（如截图命中）
+    def result(self) -> TaskResult: ...           # 事件 / WebP 路径 / 状态
 ```
 
 - **单活跃 task**：Connection 一次只向一个 task 派发；并发由门面 per-serial lock 串行化——回合制使用天然够用，也避免一帧多份 6MB 拷贝。
+- **控制相对 task 开放**：`run(ctx)` 经共享 `_ControlSender` 发 control 消息，与门面 `tap` 同锁同 wire；`run` 保持简短（编码好的 control 发送），等帧逻辑属于 `on_frame`。
 - **task 不碰 av**：task 只见解码后的 `ndarray + seq`；PyAV 状态留在 Connection。"task 处理 av stream" 的精确含义是处理**解码后的流**。
-- **task 纯逻辑、同步可测**：不 import anyio，不做网络动作；喂合成帧序列即可完整断言一个 task 的检测/编码/事件行为（继承 worker 的同步测试面）。
+- **task 纯逻辑、同步可测**：不 import anyio，不做网络动作；喂 `TaskContext` stub + 合成帧序列即可完整断言一个 task 的检测/编码/事件行为（继承 worker 的同步测试面）。
 - **窗口内的帧连续性由分发机制保证**：task 活跃期间看到的是解码循环直供的每一帧，一帧不漏——`ContentDetector` 不再有轮询抽稀失真；窗与窗之间不做检测（检测是窗口内的语义，不是流的语义）。
 
 #### 一次 tap_and_observe 的时序
@@ -117,7 +124,7 @@ class VideoTask(Protocol):
 ```mermaid
 sequenceDiagram
     participant Tool as MCP 工具
-    participant Facade as ScrcpySession（async）
+    participant Facade as ScrcpyConnection（async）
     participant Conn as Connection 线程
     participant Task as ObserveTask
 
@@ -147,7 +154,7 @@ sequenceDiagram
 
 #### 模块落点
 
-不新增 `core/vision_sampler.py`：Task 抽象与具体实现放 `core/video_tasks.py`（Connection 同侧，纯 stdlib + numpy/scenedetect/Pillow 惰性导入），门面加 `run_task()`。原 PR 2 的 worker 重构已提前落地（见 `feat/scrcpy-worker`）。
+不新增 `core/vision_sampler.py`，Task 层拆两个文件：`core/scrcpy_tasks.py`（ScrcpyTask ABC、TaskContext、TaskResult/SceneEvent、ControlSender Protocol——通道无关，纯 stdlib）与 `core/video_tasks.py`（视觉任务：FrameStore、SceneDetector/ContentDetectorAdapter、Observe/Screenshot/SettleProbe——numpy/scenedetect/Pillow 惰性导入）；门面为 `core/scrcpy_connection.py`（`ScrcpyConnection` + `run_task()`）。原 PR 2 的 worker 重构已提前落地（见 `feat/scrcpy-worker`）。
 
 ### tools/vision_tools.py — vision 工具组
 
@@ -180,8 +187,8 @@ status: settled | changed: true | res: 540x1200 | coord: 0-1000
 
 | PR | 内容 | 验收 |
 |---|---|---|
-| #1 | `ScrcpySession`：双通道建连、守护线程解码、`_frame_seq`、control 封包纯函数 + 逐字节单测、断连恢复；server jar 资产 + spec/MANIFEST | 断网/拔线后可重建；封包单测全绿 |
-| #2 | Connection/Task 层（见"Connection / Task 分层"节）：`VideoTask` 抽象 + `ObserveTask`/`ScreenshotTask` 具体实现（PySceneDetect 场景检测、黑屏熔断、WebP 落盘、LRU）+ 门面 `run_task()`；`vision` optional extra（+scenedetect） | 长时间运行无内存/磁盘泄漏（`slow` 标记测试）；解码基准（`slow`）；task 同步测试面全绿 |
+| #1 | `ScrcpyConnection`：双通道建连、守护线程解码、`_frame_seq`、control 封包纯函数 + 逐字节单测、断连恢复；server jar 资产 + spec/MANIFEST | 断网/拔线后可重建；封包单测全绿 |
+| #2 | Connection/Task 层（见"Connection / Task 分层"节）：`ScrcpyTask` 抽象（含 run(ctx) 控制相与 TaskContext）+ `ObserveTask`/`ScreenshotTask` 视觉任务（PySceneDetect 场景检测、黑屏熔断、WebP 落盘、LRU）+ 门面 `run_task()`；`vision` optional extra（+scenedetect） | 长时间运行无内存/磁盘泄漏（`slow` 标记测试）；解码基准（`slow`）；task 同步测试面全绿 |
 | #3 | `tools/vision_tools.py` 宏工具 + tag 注册 + 单测 + `skills/android-ui-test/SKILL.md` 增补回合制窗口策略章节 | 宏工具在真机闭环（`device` 标记集成测试） |
 | #4（可选） | u2 懒加载改造（`devmgr.py` 顶层 import 移入 `try_connect`），减小不装 u2 场景的启动开销 | 全量单测通过 |
 

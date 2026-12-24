@@ -10,7 +10,7 @@ import struct
 
 import pytest
 
-from u2mcp.core.scrcpy_session import (
+from u2mcp.core.scrcpy_connection import (
     ACTION_DOWN,
     ACTION_UP,
     PACKET_FLAG_KEY_FRAME,
@@ -119,7 +119,7 @@ class TestServerJarResolution:
         # absent on a fresh clone; the test only asserts when it exists
         from importlib import resources
 
-        from u2mcp.core.scrcpy_session import SERVER_ASSET_NAME
+        from u2mcp.core.scrcpy_connection import SERVER_ASSET_NAME
 
         ref = resources.files("u2mcp").joinpath("assets", SERVER_ASSET_NAME)
         if not ref.is_file():
@@ -150,7 +150,7 @@ class TestVideoWorker:
     def _start_worker(self, sock, mocker, deadline_offset=5.0):
         import time
 
-        from u2mcp.core.scrcpy_session import _VideoWorker
+        from u2mcp.core.scrcpy_connection import _VideoWorker
 
         worker = _VideoWorker("serial")
         # real H.264 decode needs a device-free codec stream; patch to a tiny frame
@@ -268,10 +268,10 @@ class TestVideoWorker:
 
 
 class TestScidIsolation:
-    """Each session gets a random scid so it can never attach to a foreign server."""
+    """Each connection gets a random scid so it can never attach to a foreign server."""
 
     def test_socket_name_format_is_scrcpy_8hex(self):
-        from u2mcp.core.scrcpy_session import socket_name
+        from u2mcp.core.scrcpy_connection import socket_name
 
         assert socket_name(0) == "scrcpy_00000000"
         assert socket_name(0x1234ABCD) == "scrcpy_1234abcd"
@@ -280,19 +280,19 @@ class TestScidIsolation:
     def test_spawn_and_channels_use_the_unique_scid_name(self, mocker):
         import adbutils
 
-        import u2mcp.core.scrcpy_session as mod
+        import u2mcp.core.scrcpy_connection as mod
 
         adb = mocker.MagicMock()
         adb.create_connection.return_value = mocker.MagicMock()
-        session = mod.ScrcpySession("serial", adb)
-        session._scid = 0x1234ABCD
+        connection = mod.ScrcpyConnection("serial", adb)
+        connection._scid = 0x1234ABCD
 
-        session._spawn_server()
+        connection._spawn_server()
         cmd = adb.open_shell.call_args[0][0]
         assert "scid=305441741" in cmd  # 0x1234ABCD
 
-        video, control = session._open_channels()
-        name = mod.socket_name(session._scid)
+        video, control = connection._open_channels()
+        name = mod.socket_name(connection._scid)
         assert adb.create_connection.call_args_list == [
             mocker.call(adbutils.Network.LOCAL_ABSTRACT, name),
             mocker.call(adbutils.Network.LOCAL_ABSTRACT, name),
@@ -306,22 +306,23 @@ class TestSendControlDisconnect:
     async def test_failed_send_tears_down_session(self, mocker):
         import socket
 
-        import u2mcp.core.scrcpy_session as mod
-        from u2mcp.core.scrcpy_session import ScrcpyError, ScrcpySession
+        import u2mcp.core.scrcpy_connection as mod
+        from u2mcp.core.scrcpy_connection import ScrcpyConnection, ScrcpyError
 
         # Windows loopback does not reliably fail the first send to a closed
-        # peer, so inject the failure at the async IO primitive instead
-        mocker.patch.object(mod, "sendall", side_effect=mod.ScrcpyError("broken pipe"))
-
+        # peer, so inject the failure at the control sender instead
         _, sock = socket.socketpair()
-        session = ScrcpySession("serial", None)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
-        session._control_sock = sock
+        sender = mod._ControlSender(sock)
+        sender.send = mocker.MagicMock(side_effect=mod.ScrcpyError("broken pipe"))
+        connection = ScrcpyConnection("serial", None)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
+        connection._control_sock = sock
+        connection._control_sender = sender
 
         with pytest.raises(ScrcpyError):
-            await session.send_control(b"\x00")
+            await connection.send_control(b"\x00")
 
-        assert session._closed
-        assert session._control_sock is None
+        assert connection._closed
+        assert connection._control_sock is None
         sock.close()
 
 
@@ -331,14 +332,16 @@ class TestTapPipelinesBothActions:
         import socket
         import struct
 
-        from u2mcp.core.scrcpy_session import ACTION_DOWN, ACTION_UP, TYPE_INJECT_TOUCH_EVENT, ScrcpySession
+        import u2mcp.core.scrcpy_connection as mod
+        from u2mcp.core.scrcpy_connection import ACTION_DOWN, ACTION_UP, TYPE_INJECT_TOUCH_EVENT, ScrcpyConnection
 
         recv_sock, send_sock = socket.socketpair()
         try:
-            session = ScrcpySession("serial", None)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
-            session._control_sock = send_sock
+            connection = ScrcpyConnection("serial", None)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
+            connection._control_sock = send_sock
+            connection._control_sender = mod._ControlSender(send_sock)
 
-            baseline = await session.tap(540, 1200, 1080, 2400)
+            baseline = await connection.tap(540, 1200, 1080, 2400)
             assert baseline == 0  # sampled before the send; no worker → seq 0
 
             # a single pipe write carrying both inject_touch messages (32B each)
@@ -359,52 +362,52 @@ class TestWaitForFrame:
     """wait_for_frame is the single video bridge: poll seq cheaply, copy once."""
 
     @staticmethod
-    def _session_with_worker(mocker):
-        import u2mcp.core.scrcpy_session as mod
+    def _connection_with_worker(mocker):
+        import u2mcp.core.scrcpy_connection as mod
 
-        session = mod.ScrcpySession("serial", None)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
+        connection = mod.ScrcpyConnection("serial", None)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
         worker = mocker.MagicMock()
         worker.error.return_value = None
-        session._worker = worker
-        return session, worker
+        connection._worker = worker
+        return connection, worker
 
     @pytest.mark.asyncio
     async def test_returns_seq_and_frame_once_seq_advances(self, mocker):
         import numpy as np
 
-        session, worker = self._session_with_worker(mocker)
+        connection, worker = self._connection_with_worker(mocker)
         worker.seq.side_effect = [0, 3]  # first poll: nothing; second poll: hit
         frame = np.zeros((2, 2, 3), dtype=np.uint8)
         worker.snapshot.return_value = (3, frame)
 
-        got, out = await session.wait_for_frame(0, 1.0)
+        got, out = await connection.wait_for_frame(0, 1.0)
         assert got == 3
         assert out is frame
         worker.snapshot.assert_called_once()  # frame copied once, on the hit
 
     @pytest.mark.asyncio
     async def test_worker_death_raises_scrcpy_error(self, mocker):
-        import u2mcp.core.scrcpy_session as mod
+        import u2mcp.core.scrcpy_connection as mod
 
-        session, worker = self._session_with_worker(mocker)
+        connection, worker = self._connection_with_worker(mocker)
         worker.error.return_value = "ScrcpyError: video socket closed by peer"
 
         with pytest.raises(mod.ScrcpyError, match="closed by peer"):
-            await session.wait_for_frame(0, 1.0)
+            await connection.wait_for_frame(0, 1.0)
 
     @pytest.mark.asyncio
     async def test_quiet_stream_times_out(self, mocker):
-        session, worker = self._session_with_worker(mocker)
+        connection, worker = self._connection_with_worker(mocker)
         worker.seq.return_value = 0
 
         with pytest.raises(TimeoutError):
-            await session.wait_for_frame(0, 0.05)
+            await connection.wait_for_frame(0, 0.05)
 
     @pytest.mark.asyncio
     async def test_no_worker_times_out(self, mocker):
-        import u2mcp.core.scrcpy_session as mod
+        import u2mcp.core.scrcpy_connection as mod
 
-        session = mod.ScrcpySession("serial", None)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
+        connection = mod.ScrcpyConnection("serial", None)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
 
         with pytest.raises(TimeoutError):
-            await session.wait_for_frame(0, 0.05)
+            await connection.wait_for_frame(0, 0.05)

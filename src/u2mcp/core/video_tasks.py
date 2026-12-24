@@ -1,12 +1,11 @@
-"""Video tasks: the abstract extension point over the scrcpy video stream.
+"""Visual tasks over the scrcpy video stream.
 
-The scrcpy Connection (``core.scrcpy_session._VideoWorker``) is a fixed
-manager around physics: socket, recv loop, H.264 decode, frame dispatch.
-Everything that *varies* — scene detection, screenshots, settle probes —
-is a :class:`VideoTask` subclass receiving the decoded frames via
-``on_frame`` straight from the decode loop (zero copy, no frame skipped
-while the task is active). New MCP capabilities are new task subclasses;
-the connection never changes.
+These are :class:`~u2mcp.core.scrcpy_tasks.ScrcpyTask` subclasses that
+consume the decoded video channel — scene detection, screenshots, settle
+probes. The connection (``core.scrcpy_connection._VideoWorker``) is a fixed
+manager around physics: socket, recv loop, H.264 decode, frame dispatch;
+everything that *varies* visually lives here. New video capabilities are
+new task subclasses; the connection never changes.
 
 Tasks are pure logic: they never import anyio and never touch PyAV —
 they only see decoded BGR ndarrays and their sequence numbers, so each
@@ -16,12 +15,12 @@ task is synchronously testable by feeding synthetic frames.
 from __future__ import annotations
 
 import time
-from abc import ABC, abstractmethod
-from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
 import numpy as np
+
+from .scrcpy_tasks import SceneEvent, ScrcpyTask, TaskResult
 
 if TYPE_CHECKING:
     from scenedetect import ContentDetector, FrameTimecode
@@ -31,48 +30,9 @@ __all__ = (
     "FrameStore",
     "ObserveTask",
     "SceneDetector",
-    "SceneEvent",
-    "ScrcpyTaskError",
     "ScreenshotTask",
     "SettleProbeTask",
-    "TaskResult",
-    "VideoTask",
 )
-
-# --- errors -----------------------------------------------------------------------
-
-
-class ScrcpyTaskError(RuntimeError):
-    """Raised on misused task APIs (e.g. result before completion)."""
-
-
-# --- result & event types -------------------------------------------------------
-
-
-@dataclass(frozen=True)
-class SceneEvent:
-    """One captured scene inside a video task's window."""
-
-    seq: int  # frame sequence number of the captured frame
-    offset_ms: int  # time since the task started
-    tag: str  # "baseline" | "changed" | "screenshot" | …
-    path: str | None  # persisted WebP path, None when the frame was not captured
-
-
-@dataclass(frozen=True)
-class TaskResult:
-    """Outcome of a finished :class:`VideoTask`.
-
-    ``status`` values by task: ``completed`` (window ran to its end or the
-    task hit its goal), ``settled`` / ``changed`` (:class:`SettleProbeTask`),
-    ``blocked_secure_screen`` (:class:`ObserveTask` black-screen breaker),
-    ``expired`` (cancelled at the deadline before finishing), ``failed``
-    (the task raised; ``detail`` carries the error).
-    """
-
-    status: str
-    detail: str = ""
-    events: tuple[SceneEvent, ...] = ()
 
 
 # --- persistence ------------------------------------------------------------------
@@ -161,80 +121,10 @@ class ContentDetectorAdapter:
         return bool(cuts)
 
 
-# --- abstract task -------------------------------------------------------------------
-
-
-class VideoTask(ABC):
-    """Abstract unit of work over the decoded video stream.
-
-    Lifecycle: the facade submits the task with a deadline; the Connection
-    dispatches every decoded frame to :meth:`on_frame` until the task
-    declares itself :meth:`finished`, hits :meth:`expired`, or fails —
-    then ``result()`` carries the outcome. Exactly one task is active per
-    connection; concurrency is serialized by the facade.
-    """
-
-    def __init__(self) -> None:
-        import threading
-
-        self._deadline = 0.0
-        self._started_at = 0.0
-        self._done = threading.Event()
-        self._result: TaskResult | None = None
-
-    # -- called by the facade ------------------------------------------------
-
-    def start(self, deadline: float) -> None:
-        self._deadline = deadline
-        self._started_at = time.monotonic()
-
-    def done(self) -> bool:
-        return self._done.is_set()
-
-    def result(self) -> TaskResult:
-        """The task outcome; only valid once :meth:`done` is True."""
-        if self._result is None:
-            raise ScrcpyTaskError("task result requested before the task finished")
-        return self._result
-
-    # -- called by the Connection thread --------------------------------------
-
-    @abstractmethod
-    def on_frame(self, seq: int, frame: np.ndarray) -> None:
-        """Consume one decoded frame (zero copy — keep references, not mutations)."""
-
-    def finished(self) -> bool:
-        """Whether the task declared itself complete (default: never)."""
-        return False
-
-    def expired(self, now: float) -> bool:
-        """Whether the task ran past its deadline."""
-        return now >= self._deadline
-
-    def expire(self) -> None:
-        """Finish as ``expired`` (deadline hit or facade-cancelled)."""
-        self._finish(TaskResult(status="expired"))
-
-    def fail(self, error: Exception) -> None:
-        """Finish as ``failed`` (an exception escaped ``on_frame``)."""
-        self._finish(TaskResult(status="failed", detail=f"{type(error).__name__}: {error}"))
-
-    # -- helpers for subclasses -------------------------------------------------
-
-    def elapsed_ms(self) -> int:
-        return int((time.monotonic() - self._started_at) * 1000)
-
-    def _finish(self, result: TaskResult) -> None:
-        if self._done.is_set():
-            return
-        self._result = result
-        self._done.set()
-
-
 # --- concrete tasks -----------------------------------------------------------------
 
 
-class ScreenshotTask(VideoTask):
+class ScreenshotTask(ScrcpyTask):
     """Capture the first frame newer than ``baseline`` as a WebP file."""
 
     def __init__(self, baseline: int, store: FrameStore, tag: str = "screenshot", step: int = 0) -> None:
@@ -256,7 +146,7 @@ class ScreenshotTask(VideoTask):
         return self._done.is_set()
 
 
-class SettleProbeTask(VideoTask):
+class SettleProbeTask(ScrcpyTask):
     """Report whether the screen settles (goes quiet) or keeps changing.
 
     Finishes ``settled`` after ``quiet_frames`` consecutive unchanged
@@ -281,7 +171,7 @@ class SettleProbeTask(VideoTask):
         return self._done.is_set()
 
 
-class ObserveTask(VideoTask):
+class ObserveTask(ScrcpyTask):
     """Observe a window: record the baseline frame and every scene change.
 
     The first frame opens the window as the ``baseline`` scene; each

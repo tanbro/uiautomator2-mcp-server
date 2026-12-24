@@ -6,10 +6,10 @@ import time
 import numpy as np
 import pytest
 
+from u2mcp.core.scrcpy_tasks import ScrcpyTask, ScrcpyTaskError, TaskContext, TaskResult
 from u2mcp.core.video_tasks import (
     FrameStore,
     ObserveTask,
-    ScrcpyTaskError,
     ScreenshotTask,
     SettleProbeTask,
 )
@@ -125,6 +125,46 @@ class TestTaskMisuse:
         assert task.result().status == "expired"
 
 
+class TapOnceTask(ScrcpyTask):
+    """A control-only task: it never touches frames."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.baseline_seen: int | None = None
+
+    def run(self, ctx: TaskContext) -> None:
+        self.baseline_seen = ctx.baseline()
+        ctx.send(b"\x00\x01")
+        self._finish(TaskResult(status="completed"))
+
+
+class FakeSender:
+    """Records control payloads (satisfies the ControlSender protocol)."""
+
+    def __init__(self) -> None:
+        self.sent: list[bytes] = []
+
+    def send(self, payload: bytes) -> None:
+        self.sent.append(payload)
+
+
+class TestControlPhase:
+    def test_control_only_task_sends_via_context_and_finishes(self):
+        sender = FakeSender()
+        ctx = TaskContext(control=sender, baseline_fn=lambda: 7, video_size_fn=lambda: (1080, 2400))
+        task = TapOnceTask()
+        task.run(ctx)
+        assert task.done() and task.result().status == "completed"
+        assert task.baseline_seen == 7
+        assert sender.sent == [b"\x00\x01"]
+
+    def test_frame_dispatch_is_a_noop_for_control_only_tasks(self):
+        task = TapOnceTask()
+        task.run(TaskContext(control=FakeSender(), baseline_fn=lambda: 0, video_size_fn=lambda: None))
+        task.on_frame(1, frame())  # frames arrive after run; must not disturb the result
+        assert task.done() and task.result().status == "completed"
+
+
 # --- dispatch through the real Connection thread --------------------------------
 
 
@@ -143,7 +183,7 @@ class TestWorkerDispatch:
         import socket
         import time
 
-        import u2mcp.core.scrcpy_session as mod
+        import u2mcp.core.scrcpy_connection as mod
 
         recv_sock, feed_sock = socket.socketpair()
         worker = mod._VideoWorker("serial")
@@ -182,7 +222,7 @@ class TestWorkerDispatch:
     def test_submit_while_active_raises_and_cancel_clears(self, mocker, tmp_path):
         import time
 
-        import u2mcp.core.scrcpy_session as mod
+        import u2mcp.core.scrcpy_connection as mod
         from u2mcp.core.video_tasks import ScreenshotTask as _ST
 
         worker, recv_sock, feed_sock = self._worker_with_stream(mocker, tmp_path)
@@ -203,28 +243,29 @@ class TestWorkerDispatch:
 
 class TestFacadeRunTask:
     @staticmethod
-    def _session_with_worker(mocker):
-        import u2mcp.core.scrcpy_session as mod
+    def _connection_with_worker(mocker):
+        import u2mcp.core.scrcpy_connection as mod
 
-        session = mod.ScrcpySession("serial", None)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
+        connection = mod.ScrcpyConnection("serial", None)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
         worker = mocker.MagicMock()
         worker.error.return_value = None
-        session._worker = worker
-        return session, worker
+        connection._worker = worker
+        return connection, worker
 
     @pytest.mark.asyncio
     async def test_returns_result_when_task_finishes(self, mocker, tmp_path):
         from u2mcp.core.video_tasks import SettleProbeTask
 
-        session, worker = self._session_with_worker(mocker)
-        session._control_sock = mocker.MagicMock()  # is_alive() requires a live control socket
+        connection, worker = self._connection_with_worker(mocker)
+        connection._control_sock = mocker.MagicMock()  # is_alive() requires a live control socket
+        connection._control_sender = mocker.MagicMock()  # run(ctx) control phase
 
         def submit_effect(task, deadline):
             task.start(deadline)
             task._finish(__import__("u2mcp.core.video_tasks", fromlist=["TaskResult"]).TaskResult(status="settled"))
 
         worker.submit_task.side_effect = submit_effect
-        result = await session.run_task(SettleProbeTask(detector=FakeDetector()), timeout=1.0)
+        result = await connection.run_task(SettleProbeTask(detector=FakeDetector()), timeout=1.0)
         assert result.status == "settled"
         worker.cancel_task.assert_called()  # cleanup runs even on success
 
@@ -232,32 +273,54 @@ class TestFacadeRunTask:
     async def test_timeout_cancels_and_raises(self, mocker, tmp_path):
         from u2mcp.core.video_tasks import SettleProbeTask
 
-        session, worker = self._session_with_worker(mocker)
-        session._control_sock = mocker.MagicMock()  # is_alive() requires a live control socket
+        connection, worker = self._connection_with_worker(mocker)
+        connection._control_sock = mocker.MagicMock()  # is_alive() requires a live control socket
+        connection._control_sender = mocker.MagicMock()  # run(ctx) control phase
         worker.submit_task.side_effect = lambda task, deadline: task.start(deadline)
 
         with pytest.raises(TimeoutError):
-            await session.run_task(SettleProbeTask(detector=FakeDetector(), quiet_frames=10**9), timeout=0.05)
+            await connection.run_task(SettleProbeTask(detector=FakeDetector(), quiet_frames=10**9), timeout=0.05)
         worker.cancel_task.assert_called()
 
     @pytest.mark.asyncio
     async def test_worker_death_raises_scrcpy_error(self, mocker, tmp_path):
-        import u2mcp.core.scrcpy_session as mod
+        import u2mcp.core.scrcpy_connection as mod
         from u2mcp.core.video_tasks import SettleProbeTask
 
-        session, worker = self._session_with_worker(mocker)
-        session._control_sock = mocker.MagicMock()  # is_alive() requires a live control socket
+        connection, worker = self._connection_with_worker(mocker)
+        connection._control_sock = mocker.MagicMock()  # is_alive() requires a live control socket
+        connection._control_sender = mocker.MagicMock()  # run(ctx) control phase
         worker.submit_task.side_effect = lambda task, deadline: task.start(deadline)
         worker.error.return_value = "OSError: video socket closed by peer"
 
         with pytest.raises(mod.ScrcpyError, match="closed by peer"):
-            await session.run_task(SettleProbeTask(detector=FakeDetector()), timeout=1.0)
+            await connection.run_task(SettleProbeTask(detector=FakeDetector()), timeout=1.0)
 
     @pytest.mark.asyncio
     async def test_dead_session_raises_without_submit(self, mocker):
-        import u2mcp.core.scrcpy_session as mod
+        import u2mcp.core.scrcpy_connection as mod
         from u2mcp.core.video_tasks import SettleProbeTask
 
-        session = mod.ScrcpySession("serial", None)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
+        connection = mod.ScrcpyConnection("serial", None)  # type: ignore[arg-type]  # ty: ignore[invalid-argument-type]
         with pytest.raises(mod.ScrcpyError, match="not running"):
-            await session.run_task(SettleProbeTask(detector=FakeDetector()), timeout=1.0)
+            await connection.run_task(SettleProbeTask(detector=FakeDetector()), timeout=1.0)
+
+    @pytest.mark.asyncio
+    async def test_control_phase_writes_to_the_real_control_socket(self, mocker):
+        import socket
+
+        import u2mcp.core.scrcpy_connection as mod
+
+        recv_sock, send_sock = socket.socketpair()
+        try:
+            connection, _worker = self._connection_with_worker(mocker)
+            connection._control_sock = send_sock  # is_alive() requires a live control socket
+            connection._control_sender = mod._ControlSender(send_sock)
+
+            result = await connection.run_task(TapOnceTask(), timeout=1.0)
+            assert result.status == "completed"
+            recv_sock.settimeout(1)
+            assert recv_sock.recv(16) == b"\x00\x01"
+        finally:
+            recv_sock.close()
+            send_sock.close()
