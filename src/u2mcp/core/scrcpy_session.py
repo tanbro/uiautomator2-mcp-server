@@ -18,7 +18,10 @@ import struct
 import sys
 import threading
 import time
+from collections.abc import Generator
+from contextlib import contextmanager
 from dataclasses import dataclass
+from importlib import resources
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -94,22 +97,33 @@ class ScrcpyError(RuntimeError):
     """Raised when a scrcpy-server session cannot be established or used."""
 
 
-def server_jar_path() -> Path:
-    """Locate the bundled scrcpy-server jar.
+@contextmanager
+def server_jar_path() -> Generator[Path]:
+    """Resolve the bundled scrcpy-server jar to a real filesystem path.
 
-    Looks in ``u2mcp/assets`` next to the package (source tree / installed
-    package data), falling back to the PyInstaller bundle directory.
+    Uses the standard ``importlib.resources`` interface so every packaging
+    layout works: source tree, wheel, zipped package (``as_file`` extracts
+    to a temporary path for the duration of the context), and PyInstaller
+    bundles (frozen package data dir, used as a fallback when the frozen
+    importer does not expose a resource reader).
     """
-    candidates = [
-        Path(__file__).resolve().parent.parent / "assets" / SERVER_ASSET_NAME,
-    ]
+    try:
+        ref = resources.files("u2mcp").joinpath("assets", SERVER_ASSET_NAME)
+    except ModuleNotFoundError:
+        ref = None  # frozen bundle without a resource reader; fall through to _MEIPASS
+    if ref is not None and ref.is_file():
+        with resources.as_file(ref) as path:
+            yield path
+        return
     bundle_dir = getattr(sys, "_MEIPASS", None)
     if bundle_dir:
-        candidates.append(Path(bundle_dir) / "u2mcp" / "assets" / SERVER_ASSET_NAME)
-        candidates.append(Path(bundle_dir) / "assets" / SERVER_ASSET_NAME)
-    for candidate in candidates:
-        if candidate.is_file():
-            return candidate
+        for candidate in (
+            Path(bundle_dir) / "u2mcp" / "assets" / SERVER_ASSET_NAME,
+            Path(bundle_dir) / "assets" / SERVER_ASSET_NAME,
+        ):
+            if candidate.is_file():
+                yield candidate
+                return
     raise ScrcpyError(
         f"{SERVER_ASSET_NAME} not found. Run `python scripts/fetch_scrcpy_server.py` "
         "to download it, or reinstall the package with its data files."
@@ -265,7 +279,8 @@ class ScrcpySession:
                 "Install with `uv sync --extra vision` or `uv tool install ... --extra vision`."
             ) from e
 
-        self._adb.push(str(server_jar_path()), REMOTE_JAR_PATH)
+        with server_jar_path() as jar:
+            self._adb.push(str(jar), REMOTE_JAR_PATH)
         self._spawn_server()
 
         deadline = time.monotonic() + self._connect_timeout
@@ -391,6 +406,9 @@ class ScrcpySession:
             with self._control_lock:
                 sock.sendall(payload)
         except OSError as e:
+            # a dead control channel invalidates the whole session; tear it
+            # down so the next get_scrcpy_session() call rebuilds cleanly
+            self.close()
             raise ScrcpyError(f"control socket send failed on device {self._serial!r}: {e}") from e
 
     def tap(self, x: int, y: int, screen_width: int, screen_height: int) -> None:
