@@ -24,6 +24,8 @@ from typing import TYPE_CHECKING, cast
 
 import adbutils
 
+from .. import version
+
 if TYPE_CHECKING:
     import numpy as np  # runtime dep of the optional `vision` extra
 
@@ -95,15 +97,11 @@ class ScrcpyError(RuntimeError):
 
 
 def server_jar_path() -> Path:
-    """Resolve the bundled scrcpy-server jar to a filesystem path.
-
-    Uses the standard ``importlib.resources`` interface so every packaging
-    layout works: source tree, wheel, and frozen bundles alike.
-    """
-    # as_file is typed as a context manager (for zipped packages it extracts
-    # to a temp file); for filesystem-backed resources it yields the real
-    # path directly, which is the only layout this project ships.
-    return cast(Path, resources.as_file(resources.files("u2mcp").joinpath("assets", SERVER_ASSET_NAME)))
+    """Resolve the bundled scrcpy-server jar to a filesystem path."""
+    package = version.__package__
+    if package is None:
+        raise RuntimeError("package is None")
+    return cast(Path, resources.as_file(resources.files(package).joinpath("assets", SERVER_ASSET_NAME)))
 
 
 # --- control message encoders (pure functions, byte-exact) ---------------------
