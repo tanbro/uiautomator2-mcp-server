@@ -7,9 +7,17 @@
   "venvPath": ".",
   "venv": ".venv",
   // hatch-vcs writes the version here; it is generated, not committed.
-  "exclude": ["src/u2mcp/_version.py", "**/__pycache__", ".venv"],
+  "exclude": [
+    "src/u2mcp/_version.py",
+    "**/__pycache__",
+    ".venv",
+    "build",
+    "dist",
+    "scripts",
+    "examples",
+  ],
   // Source layout: make the package importable without an editable install.
   "extraPaths": ["src"],
   // Strictest preset; the codebase is clean under it (checked 1.1.414).
-  "typeCheckingMode": "standard"
+  "typeCheckingMode": "standard",
 }

@@ -87,13 +87,15 @@ jobs:
         with:
           enable-cache: true
           cache-dependency-glob: "uv.lock"
+      - name: Fetch scrcpy-server jar
+        run: uv run --frozen scripts/fetch_scrcpy_server.py
       - name: Build executable
         env:
           SETUPTOOLS_SCM_PRETEND_VERSION: ${{ needs.check-release-tag.outputs.version }}
         # The manylinux image's own CPython is static-only:
         # /opt/python/*/lib ships no libpython .so, which PyInstaller refuses.
         # uv-managed builds carry the shared library, so name the interpreter source instead of trusting the image's PATH.
-        run: uv run --frozen --managed-python --group pyinstaller pyinstaller u2mcp.spec
+        run: uv run --frozen --extra vision --managed-python --group pyinstaller pyinstaller u2mcp.spec
       - name: Package artifacts
         shell: bash
         run: |
@@ -123,10 +125,12 @@ jobs:
         with:
           enable-cache: true
           cache-dependency-glob: "uv.lock"
+      - name: Fetch scrcpy-server jar
+        run: uv run --frozen scripts/fetch_scrcpy_server.py
       - name: Build executable
         env:
           SETUPTOOLS_SCM_PRETEND_VERSION: ${{ needs.check-release-tag.outputs.version }}
-        run: uv run --frozen --group pyinstaller pyinstaller u2mcp.spec
+        run: uv run --frozen --extra vision --group pyinstaller pyinstaller u2mcp.spec
       - name: Package artifacts
         run: |
           mkdir -p executables
@@ -153,10 +157,12 @@ jobs:
         with:
           enable-cache: true
           cache-dependency-glob: "uv.lock"
+      - name: Fetch scrcpy-server jar
+        run: uv run --frozen scripts/fetch_scrcpy_server.py
       - name: Build executable
         env:
           SETUPTOOLS_SCM_PRETEND_VERSION: ${{ needs.check-release-tag.outputs.version }}
-        run: uv run --frozen --group pyinstaller pyinstaller u2mcp.spec
+        run: uv run --frozen --extra vision --group pyinstaller pyinstaller u2mcp.spec
       - name: Package artifacts
         shell: pwsh
         run: |
