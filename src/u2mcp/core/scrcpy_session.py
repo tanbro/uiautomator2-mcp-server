@@ -252,7 +252,7 @@ class ScrcpySession:
         if package is None:
             raise RuntimeError("package is None")
         with resources.as_file(resources.files(package).joinpath("assets", SERVER_ASSET_NAME)) as jar:
-            self._adb.push(str(jar), REMOTE_JAR_PATH)
+            self._adb.sync.push(str(jar), REMOTE_JAR_PATH)
         self._spawn_server()
 
         deadline = time.monotonic() + self._connect_timeout
