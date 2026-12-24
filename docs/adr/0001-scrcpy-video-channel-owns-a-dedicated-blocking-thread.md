@@ -1,0 +1,74 @@
+# The scrcpy video channel owns a dedicated blocking thread; the control channel stays async
+
+- **Status**: accepted (2026-12-24)
+- **Context**: issue #34 — fast vision + streaming control for turn-based MCP agents
+- **Supersedes**: the initial design where the video reader was an async task
+  (spawned into the background task group, per-payload `to_thread.run_sync`
+  decode) — that shape is still what ships in PR #35; this ADR records the
+  converged replacement, to be implemented in PR 2.
+
+## Decision
+
+`ScrcpySession` is split **by channel, not by thread**:
+
+- **Video channel** (bulk, self-paced H.264 stream): one dedicated native
+  thread per session, implemented as a pure-stdlib internal `_VideoWorker`
+  (only `threading` + `queue.Queue` + blocking sockets — it must never import
+  anyio). The worker owns the entire video socket lifecycle, including the
+  video-side handshake (dummy byte, 64B device name, 12B codec meta) and the
+  decode loop (PyAV). Its external face is a small synchronous internal
+  interface (`snapshot()`, `error`, `dead_reason`, `is_running`, and a
+  `queue.Queue` carrying lifecycle commands only). It never appears in
+  `__all__`; tools only ever see the async façade.
+- **Control channel** (discrete, latency-sensitive tap/key/power): stays on
+  the event loop via the `recv_exact` / `sendall` async primitives.
+  `tap` / `press_key` are direct async writes — **not** routed through the
+  worker queue (the control socket is not a worker-owned resource; queueing
+  adds a GIL-contingent wakeup-latency tail and a result-propagation protocol
+  for zero capability).
+
+The thread→async bridge is deliberately primitive: the worker publishes
+`(frame_seq, latest_bgr)` under a lock, and the façade offers
+`wait_for_frame(after_seq, timeout)` as ~5ms seq polling. No
+`MemoryObjectStream` (its `send` is async and unusable from a plain thread);
+the sampler detects skipped frames via seq continuity instead.
+
+Discipline: (1) `close()`/`stop()` never close the video fd from another
+thread — on Windows that is undefined behavior against a blocking `recv`;
+they `shutdown(SHUT_RDWR)` and the worker thread closes its own socket.
+(2) The `CodecContext` is touched only by the worker thread. (3) The async
+façade never touches the video socket directly.
+
+## Considered options
+
+- **Async reader task + per-payload `to_thread` decode** (PR #35 as-shipped):
+  correct but more moving parts — a queue to pace stream vs. decode, limiter
+  contention, and cancellation semantics (`to_thread` cannot cancel an
+  in-flight decode). Merging recv and decode into one loop makes TCP
+  backpressure itself the queue and socket `shutdown()` the cancellation.
+- **A separate worker process for decode**: rejected. Returning decoded
+  1080p BGR frames ≈ 6 MB × 30 fps ≈ 180 MB/s of IPC unless the whole
+  sampler + WebP pipeline also moves into the process (disproportionate for
+  1.5–2s observation windows); `multiprocessing` under PyInstaller on Windows
+  (spawn) is a known pain with seconds-scale cold start; and PyAV's
+  `decode` / `to_ndarray` already release the GIL, so threads scale across
+  devices. H.264 decoder statefulness (reference frames) also forbids
+  pausing or handing off decode mid-stream. If a real bottleneck ever shows
+  up (4K/60fps), the fix is PyAV's `thread_count`, not processization.
+- **Push-based frame stream to async consumers**: rejected in favor of the
+  polling bridge — see above; polling at 5ms granularity loses nothing
+  against a 33ms frame interval and keeps the worker free of anyio.
+
+## Consequences
+
+- The whole video path (handshake, framing, decode, error reporting) is
+  synchronously testable: a test feeds bytes to a socketpair and asserts on
+  `snapshot()` — no event loop, no coroutine timing.
+- Decode pacing needs no explicit drop policy: a slow decoder simply reads
+  slower and the server is backpressured by TCP.
+- Capacity headroom is measured, not assumed: PR 2 adds a `slow`-marked
+  benchmark (synthetic/replayed 1080p H.264) recording per-frame decode time
+  and GIL occupancy (estimates: 10–25% of one core at 30 fps, <1% GIL).
+  Idle sessions cost near zero — scrcpy's encoder only emits frames when the
+  screen content changes — so idle-timeout teardown (PR 3) is resource
+  hygiene, not a CPU lever.
