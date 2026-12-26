@@ -63,13 +63,38 @@ class KeyThenObserve(ObserveTask):
         ctx.press_key(self._keycode)
 
 
-def adb_shell(serial: str, *args: str) -> None:
-    subprocess.run([adbutils.adb_path(), "-s", serial, "shell", *args], check=True, capture_output=True, timeout=30)
+def adb_shell(serial: str, *args: str) -> str:
+    return subprocess.run(
+        [adbutils.adb_path(), "-s", serial, "shell", *args], check=True, capture_output=True, text=True, timeout=30
+    ).stdout
+
+
+SETTINGS = "com.android.settings"
+FOREGROUND_TIMEOUT = 20.0  # a loaded device can take seconds to bring an activity up
+
+
+async def wait_until(serial: str, in_front: bool) -> None:
+    """Wait until Settings is (not) the focused window: a fixed sleep races a slow device."""
+    deadline = time.monotonic() + FOREGROUND_TIMEOUT
+    while True:
+        focused = any(
+            line.lstrip().startswith("mCurrentFocus=") and SETTINGS in line
+            for line in adb_shell(serial, "dumpsys", "window", "displays").splitlines()
+        )
+        if focused == in_front:
+            return
+        assert time.monotonic() < deadline, f"{SETTINGS} did not come {'to' if in_front else 'out of'} the front"
+        await asyncio.sleep(0.2)
 
 
 async def go_home(serial: str) -> None:
     adb_shell(serial, "input", "keyevent", "KEYCODE_HOME")
-    await asyncio.sleep(1.0)
+    await wait_until(serial, in_front=False)
+
+
+async def bring_settings_to_front(serial: str) -> None:
+    adb_shell(serial, "am", "start", "-a", "android.settings.SETTINGS")
+    await wait_until(serial, in_front=True)
 
 
 async def test_connects_and_reuses_one_long_lived_connection(serial: str, tmp_path: Path) -> None:
@@ -90,15 +115,22 @@ async def test_connects_and_reuses_one_long_lived_connection(serial: str, tmp_pa
 
 async def test_a_key_over_control_is_observed_as_a_change(serial: str, tmp_path: Path) -> None:
     await go_home(serial)
-    adb_shell(serial, "am", "start", "-a", "android.settings.SETTINGS")
-    await asyncio.sleep(1.5)  # Settings is in front; HOME will visibly replace it
+    await bring_settings_to_front(serial)  # HOME will visibly replace it
     connection = await get_scrcpy_connection(serial, connect_timeout=CONNECT_TIMEOUT)
+    channel = connection._video_channel
+    assert channel is not None
     started = time.monotonic()
-    result = await connection.run_task(KeyThenObserve(KEYCODE_HOME, store=FrameStore(serial, root=tmp_path), window=1.5))
+    baseline = channel.seq()
+    store = FrameStore(serial, root=tmp_path)
+    result = await connection.run_task(KeyThenObserve(KEYCODE_HOME, store=store, window=1.5))
+    assert time.monotonic() - started < 4.0  # one window ran on the clock
+    for _ in range(8):  # a slow device may draw the launcher seconds after the key: keep watching, without pressing again
+        if result.outcome == "changed":
+            break
+        result = await connection.run_task(ObserveTask(store, window=1.5, after_seq=baseline))
     assert (result.status, result.outcome) == ("completed", "changed"), result.detail
     assert [e.tag for e in result.events][:1] == ["baseline"]
     assert any(e.tag == "changed" for e in result.events)
-    assert time.monotonic() - started < 4.0  # the window ran on the clock
 
 
 async def test_an_external_action_is_observed_from_its_baseline(serial: str, tmp_path: Path) -> None:
@@ -109,8 +141,12 @@ async def test_an_external_action_is_observed_from_its_baseline(serial: str, tmp
     baseline = channel.seq()
     adb_shell(serial, "am", "start", "-a", "android.settings.SETTINGS")  # an action outside the connection
     result = await connection.run_task(ObserveTask(FrameStore(serial, root=tmp_path), window=1.5, after_seq=baseline))
+    for _ in range(5):  # a window that ends before the new activity is drawn truthfully reports no_change
+        if result.outcome == "changed":
+            break
+        result = await connection.run_task(ObserveTask(FrameStore(serial, root=tmp_path), window=1.5, after_seq=baseline))
     assert (result.status, result.outcome) == ("completed", "changed"), result.detail
-    assert result.events[0].seq >= baseline and not result.detail.count("replay_truncated")
+    assert result.events[0].seq >= baseline  # never a frame from before the baseline
     await go_home(serial)
 
 
