@@ -237,7 +237,11 @@ decision because the code depends on each one.
 - Heavy work is off the channel threads by construction. A job that encodes
   in `on_frame` stalls decoding for the whole connection; TCP backpressure
   prevents loss but distorts frame timing, so that rule is part of the hook
-  contract.
+  contract. The budget is real, not stylistic: change detection on a native
+  1080x2400 frame costs about 45 ms per frame (measured), which lets a 30 fps
+  stream outrun the decoder and makes a 1.5 s window observe only the first
+  quarter second. On a frame shrunk to 320 px it costs a few milliseconds,
+  so detection and the black-screen check run on the shrunk frame.
 - A rotated device yields letterboxed frames until the connection is
   reopened. That is accepted for this version.
 - `on_message` only matters inside a job window. There is no connection-level

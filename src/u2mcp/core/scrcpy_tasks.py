@@ -1,21 +1,23 @@
-"""Scrcpy tasks: the abstract unit of work over a scrcpy connection.
+"""Scrcpy tasks: one unit of work on a scrcpy connection.
 
-A task is ONE agent action executed against the device through a live
-scrcpy-server attachment — action in, :class:`TaskResult` out. It is NOT
-assumed to be visual: scrcpy multiplexes video, audio and control channels,
-and a task may use any combination (screenshot = video only, tap-then-
-observe = control + video, inject-text-then-read-clipboard = control only).
-The connection never changes for new capabilities — they are new
-:class:`ScrcpyTask` subclasses.
+A task is ONE agent job executed against a live scrcpy-server attachment:
+an action phase, an optional time-driven window, and a finalize phase. It is
+not assumed to be visual — a screenshot reads the video channel, a
+tap-and-observe uses control plus video, reading the clipboard is a control
+request answered by a device message.
 
-Lifecycle: the facade submits the task with a deadline, calls :meth:`ScrcpyTask.run`
-once with a :class:`TaskContext` (the control phase — send taps, sample the
-frame baseline), then the connection thread dispatches every decoded frame
-to :meth:`ScrcpyTask.on_frame` until the task finishes, expires or fails.
+The base class owns exactly one thing: the lifecycle state machine.
+:meth:`ScrcpyTask.complete`, :meth:`ScrcpyTask.cancel` and
+:meth:`ScrcpyTask.fail` are first-wins under a single lock, so completion
+from two threads (the video thread, the control thread, the facade) can
+never overwrite itself. Subclasses never touch that state and never override
+:meth:`ScrcpyTask.done`; everything else is theirs to decide through the
+optional hooks ``run`` / ``on_frame`` / ``on_message`` / ``on_poll`` /
+``finalize`` (see ADR-0001).
 
-Tasks are pure logic: they never import anyio, and only the video hooks see
-decoded frames — so each task is synchronously testable by feeding a
-:class:`TaskContext` stub and synthetic frame sequences.
+Tasks are pure logic: they never import anyio and never touch PyAV, so each
+is synchronously testable by feeding a stub :class:`TaskContext`, synthetic
+frames and synthetic device messages.
 """
 
 from __future__ import annotations
@@ -24,44 +26,58 @@ import threading
 import time
 from abc import ABC
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
+
+from ..typing import TaskOutcomeType, TaskStatusType
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
-
     import numpy as np
 
 __all__ = (
-    "ControlSender",
+    "DEVICE_MESSAGE_ACK_CLIPBOARD",
+    "DEVICE_MESSAGE_CLIPBOARD",
+    "DEVICE_MESSAGE_UHID_OUTPUT",
+    "DeviceMessage",
+    "ReadClipboardTask",
     "SceneEvent",
     "ScrcpyTask",
     "ScrcpyTaskError",
     "TaskContext",
     "TaskResult",
+    "WriteClipboardTask",
 )
+
+# Device message types (scrcpy-server v3.1 DeviceMessage.java)
+DEVICE_MESSAGE_CLIPBOARD = 0
+DEVICE_MESSAGE_ACK_CLIPBOARD = 1
+DEVICE_MESSAGE_UHID_OUTPUT = 2
 
 
 class ScrcpyTaskError(RuntimeError):
     """Raised on misused task APIs (e.g. result before completion)."""
 
 
-class ControlSender(Protocol):
-    """Thread-safe sender of pre-encoded control messages.
+@dataclass(frozen=True)
+class DeviceMessage:
+    """One inbound message from the scrcpy server on the control channel."""
 
-    Implemented by the connection (one ``threading.Lock`` serializes the
-    async facade's sends and task ``run(ctx)`` sends onto the same wire).
-    """
+    type: int  # one of the DEVICE_MESSAGE_* constants
+    text: str = ""  # DEVICE_MESSAGE_CLIPBOARD
+    sequence: int = 0  # DEVICE_MESSAGE_ACK_CLIPBOARD
+    data: bytes = b""  # DEVICE_MESSAGE_UHID_OUTPUT
 
-    def send(self, payload: bytes) -> None: ...
+    @property
+    def is_clipboard(self) -> bool:
+        return self.type == DEVICE_MESSAGE_CLIPBOARD
 
 
 @dataclass(frozen=True)
 class SceneEvent:
-    """One captured frame inside a task's window (e.g. a saved screenshot)."""
+    """One captured frame inside a task (e.g. a saved screenshot)."""
 
     seq: int  # frame sequence number of the captured frame
     offset_ms: int  # time since the task started
-    tag: str  # "baseline" | "changed" | "screenshot" | … (task-defined)
+    tag: str  # "baseline" | "changed" | "screenshot" (task-defined)
     path: str | None  # persisted file path, None when the frame was not captured
 
 
@@ -69,131 +85,190 @@ class SceneEvent:
 class TaskResult:
     """Outcome of a finished :class:`ScrcpyTask`.
 
-    ``status`` values by task: ``completed`` (the task hit its goal or its
-    window ran to the end), task-specific strings such as ``settled`` /
-    ``changed`` / ``blocked_secure_screen``, ``expired`` (cancelled at the
-    deadline before finishing), ``failed`` (a task hook raised; ``detail``
-    carries the error).
+    ``status`` says how the task ended: ``completed`` (its goal was reached
+    or its window ran out), ``cancelled`` (a hard cap or the connection
+    closing interrupted it — an action it sent may have taken effect), or
+    ``failed`` (its action phase raised; ``detail`` carries the error).
+    ``outcome`` is the task's own verdict (``changed``, ``settled``, …);
+    ``text`` carries a message-only payload such as clipboard content.
     """
 
-    status: str
+    status: TaskStatusType
+    outcome: TaskOutcomeType | None
     detail: str = ""
     events: tuple[SceneEvent, ...] = ()
+    text: str | None = None
 
 
-class TaskContext:
-    """What the connection grants a task during its control phase.
+class TaskContext(Protocol):
+    """What the connection grants a task's action phase.
 
-    Passed to :meth:`ScrcpyTask.run` exactly once at submission. ``send``
-    writes control messages onto the same serialized wire the facade uses;
-    ``baseline``/``video_size`` expose the video stream's state for tasks
-    that combine actions with frame observation.
+    ``send`` writes a pre-encoded control message; ``tap`` / ``press_key`` /
+    ``set_screen_power`` / ``get_clipboard`` / ``set_clipboard`` encode and
+    send it. Coordinates are pixels in the current video frame. Stream
+    state (``baseline``, ``video_size``, ``latest_frame``) lets a task
+    sample what to observe before it acts.
     """
 
-    def __init__(
-        self,
-        control: ControlSender,
-        baseline_fn: Callable[[], int],
-        video_size_fn: Callable[[], tuple[int, int] | None],
-    ) -> None:
-        self._control = control
-        self._baseline_fn = baseline_fn
-        self._video_size_fn = video_size_fn
+    def send(self, payload: bytes) -> None: ...
 
-    def send(self, payload: bytes) -> None:
-        """Send one pre-encoded control message (serialized with all other sends)."""
-        self._control.send(payload)
+    def tap(self, x: int, y: int) -> None: ...
 
-    def baseline(self) -> int:
-        """Current frame sequence number (frames newer than it post-date ``send``-free time)."""
-        return self._baseline_fn()
+    def press_key(self, keycode: int, meta_state: int = 0) -> None: ...
 
-    def video_size(self) -> tuple[int, int] | None:
-        """Stream ``(width, height)``, or None before the video handshake."""
-        return self._video_size_fn()
+    def set_screen_power(self, on: bool) -> None: ...
+
+    def get_clipboard(self) -> None: ...
+
+    def set_clipboard(self, text: str, paste: bool = False) -> None: ...
+
+    def baseline(self) -> int: ...
+
+    def video_size(self) -> tuple[int, int] | None: ...
+
+    def latest_frame(self) -> tuple[int, np.ndarray] | None: ...
 
 
 class ScrcpyTask(ABC):
     """Abstract unit of work over a scrcpy connection (any channel mix).
 
-    Exactly one task is active per connection; concurrency is serialized by
-    the facade. Subclasses combine three optional behaviors:
-
-    - ``run(ctx)`` — the control phase, called once at submission. Keep it
-      brief (encoded control sends via ``ctx.send``); frame-waiting belongs
-      in ``on_frame``, not here. A control-only task finishes itself inside
-      ``run`` and never touches frames.
-    - ``on_frame(seq, frame)`` — decoded video frames, dispatched straight
-      from the connection thread (zero copy — keep references, not
-      mutations). Default: no-op. ``on_audio`` / ``on_message`` reserve the
-      same shape for the audio and inbound-control channels.
-    - ``finished()`` — declare completion from inside a hook.
+    Exactly one task is active per connection. A task is created once and
+    run once. ``window`` is how long the connection dispatches frames and
+    device messages to it after its action phase; 0 means the task finishes
+    inside :meth:`run` (a control-only task). ``after_seq`` asks for the
+    frames newer than that sequence number to be replayed before the live
+    ones, so an action taken outside the connection (via uiautomator2) can
+    still be observed from its baseline.
     """
 
-    def __init__(self) -> None:
-        self._deadline = 0.0
-        self._started_at = 0.0
-        self._done = threading.Event()
+    def __init__(self, window: float = 0.0, after_seq: int | None = None) -> None:
+        if window < 0:
+            raise ValueError("window must not be negative")
+        self._window = window
+        self._after_seq = after_seq
+        self._state_lock = threading.Lock()
         self._result: TaskResult | None = None
+        self._started_at = 0.0
+        self._deadline = 0.0
+        self._replay_truncated = False
 
-    # -- called by the facade ------------------------------------------------
+    @property
+    def window(self) -> float:
+        """Seconds the connection keeps dispatching after the action phase."""
+        return self._window
 
-    def start(self, deadline: float) -> None:
-        self._deadline = deadline
-        self._started_at = time.monotonic()
+    @property
+    def after_seq(self) -> int | None:
+        """Replay frames newer than this sequence number, or None for live only."""
+        return self._after_seq
+
+    @property
+    def replay_truncated(self) -> bool:
+        """Whether frames between ``after_seq`` and the replay buffer were already evicted."""
+        return self._replay_truncated
+
+    def _note_replay_truncated(self) -> None:
+        self._replay_truncated = True
+
+    # -- lifecycle: owned by the base class ------------------------------------
+
+    def _begin(self, now: float) -> None:
+        """Start the task; called once by the connection before ``run``."""
+        self._started_at = now
+        self._deadline = now + self._window
 
     def done(self) -> bool:
-        return self._done.is_set()
+        """Whether the task has a result (first-wins, thread-safe)."""
+        with self._state_lock:
+            return self._result is not None
 
     def result(self) -> TaskResult:
         """The task outcome; only valid once :meth:`done` is True."""
-        if self._result is None:
-            raise ScrcpyTaskError("task result requested before the task finished")
-        return self._result
+        with self._state_lock:
+            if self._result is None:
+                raise ScrcpyTaskError("task result requested before the task finished")
+            return self._result
 
-    # -- hooks ------------------------------------------------------------------
+    def remaining(self, now: float) -> float:
+        """Seconds left in the window (0 once it has run out)."""
+        return max(0.0, self._deadline - now)
+
+    def complete(self, outcome: TaskOutcomeType | None = None, detail: str = "", **extra: Any) -> None:
+        """Finish as ``completed`` with the task's own ``outcome``."""
+        self._set(TaskResult(status="completed", outcome=outcome, detail=detail, **extra))
+
+    def cancel(self, detail: str = "") -> None:
+        """Finish as ``cancelled`` (hard cap or connection closing)."""
+        self._set(TaskResult(status="cancelled", outcome=None, detail=detail))
+
+    def fail(self, error: BaseException) -> None:
+        """Finish as ``failed`` (an exception escaped the action phase or a hook)."""
+        self._set(TaskResult(status="failed", outcome=None, detail=f"{type(error).__name__}: {error}"))
+
+    def _set(self, result: TaskResult) -> None:
+        with self._state_lock:
+            if self._result is None:  # first-wins: a later completion is ignored
+                self._result = result
+
+    # -- hooks: the concrete task's choice ---------------------------------------
 
     def run(self, ctx: TaskContext) -> None:
-        """Control phase, called once at submission (default: no-op)."""
+        """Action phase, called once on a worker thread. Default: nothing."""
 
     def on_frame(self, seq: int, frame: np.ndarray) -> None:
-        """Consume one decoded frame (default no-op for control-only tasks)."""
+        """One decoded frame, dispatched from the video thread. Keep it lightweight."""
 
-    def on_audio(self, seq: int, packet: bytes) -> None:
-        """Consume one audio packet (default no-op; the audio channel is a
-        future ``_AudioChannel`` following the video channel's template —
-        recording/ASR tools are subclasses that implement this hook)."""
+    def on_message(self, message: DeviceMessage) -> None:
+        """One device message, dispatched from the control thread."""
 
-    def on_message(self, message: bytes) -> None:
-        """Consume one inbound device message from the control channel
-        (clipboard changes, UHID output, …; default no-op — outbound control
-        belongs to ``run(ctx)``)."""
+    def on_poll(self, now: float) -> None:
+        """A clock tick from the connection while the window is open (time-driven completion)."""
 
-    def finished(self) -> bool:
-        """Whether the task declared itself complete (default: never)."""
-        return False
+    def on_window_end(self) -> None:
+        """The window ran out; default completes with no verdict."""
+        self.complete()
 
-    # -- called by the connection thread --------------------------------------
-
-    def expired(self, now: float) -> bool:
-        """Whether the task ran past its deadline."""
-        return now >= self._deadline
-
-    def expire(self) -> None:
-        """Finish as ``expired`` (deadline hit or facade-cancelled)."""
-        self._finish(TaskResult(status="expired"))
-
-    def fail(self, error: Exception) -> None:
-        """Finish as ``failed`` (an exception escaped a task hook)."""
-        self._finish(TaskResult(status="failed", detail=f"{type(error).__name__}: {error}"))
-
-    # -- helpers for subclasses -------------------------------------------------
+    def finalize(self) -> dict[str, Any]:
+        """Heavy work after the task is done, on a worker thread. Returns ``TaskResult`` fields to merge."""
+        return {}
 
     def elapsed_ms(self) -> int:
+        """Milliseconds since the task started."""
         return int((time.monotonic() - self._started_at) * 1000)
 
-    def _finish(self, result: TaskResult) -> None:
-        if self._done.is_set():
-            return
-        self._result = result
-        self._done.set()
+
+# --- control-only tasks -------------------------------------------------------------
+
+
+class WriteClipboardTask(ScrcpyTask):
+    """Write text to the device clipboard (optionally pasting it into the focused field)."""
+
+    def __init__(self, text: str, paste: bool = False) -> None:
+        super().__init__()
+        self._text = text
+        self._paste = paste
+
+    def run(self, ctx: TaskContext) -> None:
+        ctx.set_clipboard(self._text, paste=self._paste)
+        self.complete("done")
+
+
+class ReadClipboardTask(ScrcpyTask):
+    """Read the device clipboard: a request in the action phase, answered by a device message.
+
+    Only one task is active per connection and the server answers requests in
+    order, so the first clipboard message inside the window is the reply.
+    """
+
+    def __init__(self, window: float = 5.0) -> None:
+        super().__init__(window=window)
+
+    def run(self, ctx: TaskContext) -> None:
+        ctx.get_clipboard()
+
+    def on_message(self, message: DeviceMessage) -> None:
+        if message.is_clipboard:
+            self.complete("done", text=message.text)
+
+    def on_window_end(self) -> None:
+        self.complete("done", text=None, detail="no clipboard reply within the window")
