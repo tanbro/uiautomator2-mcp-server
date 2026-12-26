@@ -221,6 +221,14 @@ class ScrcpyTask(ABC):
     def on_message(self, message: DeviceMessage) -> None:
         """One device message, dispatched from the control thread."""
 
+    def on_attached(self, ctx: TaskContext) -> None:
+        """The task is attached and now receives frames and messages; next, on a worker thread.
+
+        For request/reply work: a device message that answers a request sent in
+        ``run`` can arrive before the task is attached and be dropped, so such
+        a request is sent here instead. Default: nothing.
+        """
+
     def on_poll(self, now: float) -> None:
         """A clock tick from the connection while the window is open (time-driven completion)."""
 
@@ -257,13 +265,15 @@ class ReadClipboardTask(ScrcpyTask):
     """Read the device clipboard: a request in the action phase, answered by a device message.
 
     Only one task is active per connection and the server answers requests in
-    order, so the first clipboard message inside the window is the reply.
+    order, so the first clipboard message inside the window is the reply. The
+    request is sent once the task is attached (``on_attached``): sent in
+    ``run``, a fast reply would arrive before attachment and be dropped.
     """
 
     def __init__(self, window: float = 5.0) -> None:
         super().__init__(window=window)
 
-    def run(self, ctx: TaskContext) -> None:
+    def on_attached(self, ctx: TaskContext) -> None:
         ctx.get_clipboard()
 
     def on_message(self, message: DeviceMessage) -> None:

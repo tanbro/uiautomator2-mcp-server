@@ -41,9 +41,9 @@ a = Analysis(  # type: ignore  # noqa: F821
 )
 pyz = PYZ(a.pure)  # type: ignore  # noqa: F821
 
-## Drop Pillow codec/plugin binaries this app never uses (screenshots only need PNG/JPEG; AVIF alone is ~8MB).
-# PIL_DROPS = ("_avif", "_imagingtk", "_imagingcms", "_imagingmath", "_imagingquant")
-# a.binaries = [b for b in a.binaries if not any(d in b[0] for d in PIL_DROPS)]
+# Drop Pillow codec/plugin binaries this app never uses (screenshots only need PNG/JPEG; AVIF alone is ~8MB).
+PIL_DROPS = ("_avif", "_imagingtk", "_imagingcms", "_imagingmath", "_imagingquant")
+a.binaries = [b for b in a.binaries if not any(d in b[0] for d in PIL_DROPS)]
 
 exe = EXE(pyz, a.scripts, exclude_binaries=True, name="u2mcp", icon="NONE")  # type: ignore # noqa: F821
 coll = COLLECT(exe, a.binaries, a.datas, name="u2mcp")  # type: ignore # noqa: F821

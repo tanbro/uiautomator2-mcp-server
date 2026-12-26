@@ -36,10 +36,13 @@ from u2mcp.core.scrcpy_tasks import (
     DEVICE_MESSAGE_ACK_CLIPBOARD,
     DEVICE_MESSAGE_CLIPBOARD,
     DeviceMessage,
+    ReadClipboardTask,
     ScrcpyTask,
     TaskContext,
     TaskResult,
 )
+
+pytestmark = pytest.mark.unit
 
 
 class Rec(ScrcpyTask):
@@ -297,6 +300,11 @@ class TestVideoChannel:
             fresh = Rec(after_seq=total - 1)
             channel.attach(fresh)
             assert fresh.seqs == [total - 1, total] and not fresh.replay_truncated
+            channel._dispatcher.clear()
+            # the baseline frame itself is the one evicted: still a missing frame, so still truncated
+            edge = Rec(after_seq=3)
+            channel.attach(edge)
+            assert edge.seqs == list(range(4, total + 1)) and edge.replay_truncated
         finally:
             recv_sock.close()
             feed_sock.close()
@@ -502,6 +510,19 @@ class FakeControl:
         self.running = False
 
 
+class ReplyInsideSendControl(FakeControl):
+    """The device answers before send() returns: the reply is dispatched at once."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.connection: ScrcpyConnection | None = None
+
+    def send(self, payload: bytes) -> None:
+        super().send(payload)
+        assert self.connection is not None
+        self.connection._dispatcher.dispatch_message(DeviceMessage(DEVICE_MESSAGE_CLIPBOARD, text="early reply"))
+
+
 class FakeVideo(FakeControl):
     """Stands in for the video channel on top of the control one."""
 
@@ -510,9 +531,12 @@ class FakeVideo(FakeControl):
         self.frame: np.ndarray | None = np.zeros((size[1], size[0], 3), dtype=np.uint8)
         self.seq_no = 5
         self.attached: list[ScrcpyTask] = []
+        self.dispatcher: _Dispatcher | None = None  # set by make_connection, as the real channel owns one
 
     def attach(self, task: ScrcpyTask) -> None:
         self.attached.append(task)
+        if self.dispatcher is not None:
+            self.dispatcher.attach(task)
 
     def seq(self) -> int:
         return self.seq_no
@@ -550,7 +574,9 @@ class FakePort:
 def make_connection(mocker: Any, video: FakeVideo | None = None, control: FakeControl | None = None) -> ScrcpyConnection:
     """A live connection whose channels are fakes (no sockets, no threads)."""
     connection = ScrcpyConnection("serial", mocker.MagicMock())
-    connection._video_channel = cast(Any, video if video is not None else FakeVideo())
+    fake_video = video if video is not None else FakeVideo()
+    fake_video.dispatcher = connection._dispatcher
+    connection._video_channel = cast(Any, fake_video)
     connection._control = cast(Any, control if control is not None else FakeControl())
     return connection
 
@@ -587,6 +613,29 @@ class TestRunTask:
 
         result = await connection.run_task(Boom())
         assert result.status == "failed" and "bad coordinates" in result.detail
+
+    async def test_a_connection_lost_in_the_action_phase_raises_instead_of_reporting(self, mocker: Any) -> None:
+        control = FakeControl()
+        control.fail = True
+        connection = make_connection(mocker, control=control)
+
+        class Tap(ScrcpyTask):
+            def run(self, ctx: TaskContext) -> None:
+                ctx.tap(1, 2)
+
+        # the tap was sent and the connection died: its result is unknown, so no result is reported
+        with pytest.raises(ScrcpyError, match="unknown result"):
+            await connection.run_task(Tap())
+        assert connection._closed  # invalidated: the next get_scrcpy_connection() rebuilds
+
+    async def test_a_request_reply_task_is_attached_before_it_sends(self, mocker: Any) -> None:
+        control = ReplyInsideSendControl()
+        connection = make_connection(mocker, control=control)
+        control.connection = connection
+
+        # the device answers inside send(): the reply must reach the task that asked for it
+        result = await connection.run_task(ReadClipboardTask(window=0.2))
+        assert result == TaskResult("completed", "done", text="early reply")
 
     async def test_the_window_ends_on_the_clock_even_when_no_frame_arrives(self, mocker: Any) -> None:
         connection = make_connection(mocker)
@@ -647,7 +696,9 @@ class TestRunTask:
         with pytest.raises(ScrcpyError, match="unknown result"):
             await connection.run_task(Rec(window=5.0), timeout=3.0)
 
-    async def test_a_dead_control_channel_fails_the_task_and_invalidates_the_connection(self, mocker: Any) -> None:
+    async def test_a_dead_control_channel_invalidates_the_connection(self, mocker: Any) -> None:
+        # the failed send and the resulting error are covered above; a task that does not send
+        # still finds the connection closed on its next call
         control = FakeControl()
         control.fail = True
         connection = make_connection(mocker, control=control)
@@ -656,9 +707,11 @@ class TestRunTask:
             def run(self, ctx: TaskContext) -> None:
                 ctx.tap(1, 2)
 
-        result = await connection.run_task(Tap())
-        assert result.status == "failed" and "control socket send failed" in result.detail
-        assert connection._closed  # invalidated: the next get_scrcpy_connection() rebuilds
+        with pytest.raises(ScrcpyError, match="unknown result"):
+            await connection.run_task(Tap())
+        assert connection._closed
+        with pytest.raises(ScrcpyError, match="not running"):
+            await connection.run_task(Rec())
 
     async def test_tasks_on_one_connection_are_serialized(self, mocker: Any) -> None:
         connection = make_connection(mocker)

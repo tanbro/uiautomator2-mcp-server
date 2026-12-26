@@ -18,6 +18,8 @@ from u2mcp.core.scrcpy_tasks import (
 )
 from u2mcp.core.video_tasks import DETECT_MAX_SIDE, FrameStore, ObserveTask, ScreenshotTask, SettleProbeTask, shrink_frame
 
+pytestmark = pytest.mark.unit
+
 
 def frame(level: int = 50, size: tuple[int, int] = (8, 6)) -> np.ndarray:
     height, width = size
@@ -232,10 +234,12 @@ class TestClipboardTasks:
         assert port.calls == [("set_clipboard", "text", True)]
         assert task.result() == TaskResult("completed", "done")
 
-    def test_read_is_answered_by_a_clipboard_message(self) -> None:
+    def test_read_requests_once_attached_and_is_answered_by_a_clipboard_message(self) -> None:
         port = FakePort()
         task = ReadClipboardTask(window=5.0)
         task.run(port)
+        assert not task.done() and port.calls == []  # not in run: an early reply would precede attachment
+        task.on_attached(port)
         assert not task.done() and port.calls == [("get_clipboard",)]
         task.on_message(DeviceMessage(type=1, sequence=9))  # an ack is not the reply
         assert not task.done()
@@ -244,7 +248,7 @@ class TestClipboardTasks:
 
     def test_read_without_a_reply_completes_with_no_text(self) -> None:
         task = ReadClipboardTask(window=5.0)
-        task.run(FakePort())
+        task.on_attached(FakePort())
         task.on_window_end()
         result = task.result()
         assert result.text is None and "no clipboard reply" in result.detail

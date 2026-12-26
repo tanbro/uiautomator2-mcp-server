@@ -31,7 +31,7 @@ jobs:
           key: pre-commit-${{ hashFiles('.pre-commit-config.yaml') }}
 
       # `--extra vision` installs the optional scrcpy/vision dependencies (PyAV etc.)
-      # so static analysis (ty/pyright/mypy) can resolve the `core.scrcpy_session` imports.
+      # so static analysis (ty/pyright/mypy) can resolve the `u2mcp.core.scrcpy_*` imports.
       - name: Sync project environment
         run: uv sync --dev --extra vision
 

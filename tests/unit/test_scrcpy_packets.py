@@ -15,13 +15,13 @@ from u2mcp.core.scrcpy_connection import (
     ACTION_UP,
     PACKET_FLAG_KEY_FRAME,
     ScrcpyError,
-    encode_back_or_screen_on,
     encode_inject_keycode,
-    encode_inject_text,
     encode_inject_touch,
     encode_set_display_power,
     parse_frame_meta,
 )
+
+pytestmark = pytest.mark.unit
 
 
 class TestInjectKeycode:
@@ -74,24 +74,6 @@ class TestOtherMessages:
     def test_set_display_power_layout(self):
         assert encode_set_display_power(True) == b"\x0a\x01"
         assert encode_set_display_power(False) == b"\x0a\x00"
-
-    def test_back_or_screen_on_layout(self):
-        assert encode_back_or_screen_on(0) == b"\x04\x00"
-        assert encode_back_or_screen_on(1) == b"\x04\x01"
-
-    def test_inject_text_layout(self):
-        buf = encode_inject_text("hi")
-        assert buf[:1] == b"\x01"
-        assert struct.unpack(">I", buf[1:5])[0] == 2
-        assert buf[5:] == b"hi"
-
-    def test_inject_text_length_is_byte_length_not_char_length(self):
-        buf = encode_inject_text("好")  # one char, three bytes utf-8
-        assert struct.unpack(">I", buf[1:5])[0] == 3
-
-    def test_inject_text_rejects_over_300_bytes(self):
-        with pytest.raises(ValueError):
-            encode_inject_text("x" * 301)
 
 
 class TestFrameMeta:

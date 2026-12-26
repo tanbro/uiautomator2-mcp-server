@@ -73,9 +73,7 @@ SERVER_ASSET_NAME = f"scrcpy-server-v{SCRCPY_SERVER_VERSION}"
 
 # Control message types
 TYPE_INJECT_KEYCODE = 0
-TYPE_INJECT_TEXT = 1
 TYPE_INJECT_TOUCH_EVENT = 2
-TYPE_BACK_OR_SCREEN_ON = 4
 TYPE_GET_CLIPBOARD = 8
 TYPE_SET_CLIPBOARD = 9
 TYPE_SET_DISPLAY_POWER = 10
@@ -162,14 +160,6 @@ def encode_inject_keycode(action: int, keycode: int, repeat: int = 0, meta_state
     return struct.pack(">BBiii", TYPE_INJECT_KEYCODE, action, keycode, repeat, meta_state)
 
 
-def encode_inject_text(text: str) -> bytes:
-    """Encode TYPE_INJECT_TEXT (4-byte big-endian length + UTF-8, max 300 bytes)."""
-    data = text.encode("utf-8")
-    if len(data) > 300:
-        raise ValueError(f"text too long for TYPE_INJECT_TEXT: {len(data)} > 300 bytes")
-    return struct.pack(">BI", TYPE_INJECT_TEXT, len(data)) + data
-
-
 def encode_inject_touch(
     action: int,
     pointer_id: int,
@@ -201,11 +191,6 @@ def encode_inject_touch(
         action_button,
         buttons,
     )
-
-
-def encode_back_or_screen_on(action: int = ACTION_DOWN) -> bytes:
-    """Encode TYPE_BACK_OR_SCREEN_ON (2 bytes)."""
-    return struct.pack(">BB", TYPE_BACK_OR_SCREEN_ON, action)
 
 
 def encode_set_display_power(on: bool) -> bytes:
@@ -535,7 +520,7 @@ class _VideoChannel:
             full = len(ring) == ring.maxlen
             oldest = ring[0][0] if ring else None
             replay = [item for item in ring if item[0] >= after]
-        if full and oldest is not None and oldest > after + 1:
+        if full and oldest is not None and oldest > after:  # the baseline frame itself is gone
             task._note_replay_truncated()
         for seq, frame in replay:
             self._dispatcher.dispatch_frame(seq, frame)
@@ -711,7 +696,9 @@ class ScrcpyConnection:
         The action phase ``task.run(ctx)`` runs first on a worker thread. If
         the task is not done after it, the connection dispatches frames and
         device messages to it for ``task.window`` seconds — replaying the
-        frames since ``task.after_seq`` first — then ends the window. Tasks
+        frames since ``task.after_seq`` first — then ends the window. A task
+        that must receive a reply sends its request in ``on_attached``, which
+        runs once the task is attached. Tasks
         on one device are serialized; a concurrent caller waits here.
         ``timeout`` is a hard cap on the whole call and produces a
         ``cancelled`` result; by default it is the window plus a margin.
@@ -729,11 +716,15 @@ class ScrcpyConnection:
             cap = now + (timeout if timeout is not None else max(task.window + 5.0, 5.0))
             try:
                 await to_thread.run_sync(self._action_phase, task)
+                self._refuse_if_dead(task)
                 if not task.done():
                     channel = self._video_channel
                     if channel is None:
                         raise ScrcpyError(f"scrcpy connection for {self._serial!r} has no video channel")
                     await to_thread.run_sync(channel.attach, task)
+                    if not task.done():
+                        await to_thread.run_sync(self._guarded, task, task.on_attached, _JobPort(self))
+                        self._refuse_if_dead(task)
                     await self._await_window(task, cap)
             finally:
                 self._dispatcher.clear()
@@ -747,17 +738,22 @@ class ScrcpyConnection:
         except Exception as e:  # noqa: BLE001 - a failed action phase is a task failure, not a crash
             task.fail(e)
 
+    def _refuse_if_dead(self, task: ScrcpyTask) -> None:
+        """A connection lost while a task runs makes the task's result unknown: raise, never report it."""
+        reason = self.dead_reason
+        if reason is None and self.is_alive():
+            return
+        task.cancel(f"the connection was lost: {reason}")
+        raise ScrcpyError(
+            f"scrcpy connection for {self._serial!r} died while running a task; "
+            f"any action it sent has an unknown result: {reason}"
+        )
+
     async def _await_window(self, task: ScrcpyTask, cap: float) -> None:
         while True:
             if task.done():
                 return
-            reason = self.dead_reason
-            if reason is not None or not self.is_alive():
-                task.cancel(f"the connection was lost: {reason}")
-                raise ScrcpyError(
-                    f"scrcpy connection for {self._serial!r} died while running a task; "
-                    f"any action it sent has an unknown result: {reason}"
-                )
+            self._refuse_if_dead(task)
             now = time.monotonic()
             self._guarded(task, task.on_poll, now)
             wait = min(task.remaining(now), cap - now)

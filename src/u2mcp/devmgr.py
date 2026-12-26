@@ -2,7 +2,6 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
-import adbutils
 import uiautomator2 as u2
 from adbutils import AdbError
 from anyio import Lock, to_thread
@@ -10,7 +9,7 @@ from fastmcp.exceptions import ToolError
 
 from .mcp import get_xpath_timeout
 
-__all__ = ("DeviceEntry", "clear_devices", "get_adb_device", "pop_device", "try_connect", "use_device")
+__all__ = ("DeviceEntry", "clear_devices", "pop_device", "try_connect", "use_device")
 
 
 @dataclass
@@ -32,19 +31,6 @@ async def pop_device(serial: str):
 async def clear_devices():
     async with _devices_lock:
         _devices.clear()
-
-
-def get_adb_device(serial: str) -> adbutils.AdbDevice:
-    """Return an ``AdbDevice`` for a serial.
-
-    Reuses the cached uiautomator2 device's adb transport when one is
-    connected, so callers share a single adb connection; otherwise creates
-    a standalone connection without initializing uiautomator2.
-    """
-    entry = _devices.get(serial)
-    if entry is not None:
-        return entry.device.adb_device
-    return adbutils.adb.device(serial)
 
 
 def try_connect(serial: str) -> u2.Device:
