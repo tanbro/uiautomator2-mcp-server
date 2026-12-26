@@ -56,7 +56,7 @@ flowchart TB
         T["vision tools: action + observe"]
     end
     subgraph facade["ScrcpyConnection (async facade)"]
-        R["run_task: queue on device, run, await window, finalize"]
+        R["run_task: run, attach, await window (on_poll), finalize"]
     end
     subgraph channels["Channels: one socket-owning thread each"]
         V["video thread: recv, decode, dispatch on_frame"]
@@ -105,13 +105,16 @@ subclass. The base class owns exactly one thing: the lifecycle state machine.
 single lock, so completion from two threads cannot overwrite itself.
 Subclasses never touch the state directly and never override `finished()`.
 
-Everything else is the concrete type's choice, through four optional hooks:
+Everything else is the concrete type's choice, through optional hooks:
 
 | Hook | Runs on | Purpose |
 |---|---|---|
 | `run(ctx)` | a worker thread | the action phase: send control messages, sample the baseline |
+| `on_attached(ctx)` | a worker thread | the job is attached and receives messages; a request that expects a reply is sent here |
 | `on_frame(seq, frame)` | the video thread | per-frame decisions; must stay lightweight |
 | `on_message(msg)` | the control thread | device messages, such as a clipboard reply |
+| `on_poll(now)` | the event loop thread | time-driven completion while the window is open; must not block |
+| `on_window_end()` | the event loop thread | the window ran out |
 | `finalize()` | a worker thread | heavy work on the few selected frames: encode, persist, prune |
 
 The base class knows one parameter: the window length. A window of 0 means
@@ -119,11 +122,18 @@ the job finishes inside `run` (a control-only job). There are no
 combinators and no action callbacks; how a job combines an action with an
 observation is decided by its own class.
 
+A job becomes the active one only after its action phase, so that replayed
+frames cannot overtake the baseline it samples in `run`. A device message
+that answers a request sent in `run` can therefore arrive before the job is
+attached and be dropped; such a request belongs in `on_attached`.
+
 ### Windows are driven by time
 
-A window has a deadline on the monotonic clock. Every frame that arrives
-before it is dispatched to the job; when the deadline passes the job
-completes normally, whether or not any frame arrived. Consequences:
+A window has a deadline on the monotonic clock, counted from the moment
+the job is submitted, so the action phase runs inside the window. Every
+frame that arrives before the deadline is dispatched to the job; when the
+deadline passes the job completes normally, whether or not any frame
+arrived. Consequences:
 
 - A screenshot is the latest decoded frame, with no wait. If no frame has
   been decoded yet, it waits for the first one.
@@ -137,9 +147,10 @@ completes normally, whether or not any frame arrived. Consequences:
 Actions may come from uiautomator2, outside the connection, so the effect of
 an action can arrive before the observing job is submitted. The video thread
 keeps the last 16 decoded frames in a ring buffer. A job submitted with
-`after_seq` is fed the buffered frames newer than that sequence first, then
-live frames. If the baseline frame has already been evicted, the job is told
-`replay_truncated` instead of silently missing frames. Observation is
+`after_seq` is fed the buffered frames from that sequence on, oldest first,
+then live frames; the frame at `after_seq` is the baseline it compares
+against. If the baseline or any newer frame has already been evicted, the
+job is told `replay_truncated` instead of silently missing frames. Observation is
 therefore the same path for a pure observation, a scrcpy action, and a
 uiautomator2 action.
 
@@ -157,10 +168,11 @@ cancelled action may already have been sent.
 
 ### Failures are never retried
 
-If the device goes away while a job runs, the job raises with the fact that
-the action was sent and its result is unknown, the connection is marked
-dead, and the next call rebuilds it. A job is never retried automatically:
-replaying a tap could turn it into a double tap.
+If the device goes away while a job runs, in its action phase or in its
+window, the call raises with the fact that the action was sent and its
+result is unknown; no result is reported for that job. The connection is
+marked dead, and the next call rebuilds it. A job is never retried
+automatically: replaying a tap could turn it into a double tap.
 
 ## Verified protocol facts
 
