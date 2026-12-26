@@ -159,13 +159,21 @@ class ScrcpyTask(ABC):
 
     @property
     def after_seq(self) -> int | None:
-        """Replay frames newer than this sequence number, or None for live only."""
+        """Replay frames from this sequence number on, or None for live only."""
         return self._after_seq
 
     @property
     def replay_truncated(self) -> bool:
         """Whether frames between ``after_seq`` and the replay buffer were already evicted."""
         return self._replay_truncated
+
+    def observe_from(self, seq: int) -> None:
+        """Set the baseline from inside ``run``: sample it before acting."""
+        self._after_seq = seq
+
+    def _before_baseline(self, seq: int) -> bool:
+        """True once the task is done, or for a frame that precedes its baseline: not observed."""
+        return self.done() or (self._after_seq is not None and seq < self._after_seq)
 
     def _note_replay_truncated(self) -> None:
         self._replay_truncated = True

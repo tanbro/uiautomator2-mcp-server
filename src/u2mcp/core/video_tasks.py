@@ -53,6 +53,12 @@ class FrameSink(Protocol):
     def save(self, frame: np.ndarray, seq: int, tag: str, step: int = 0) -> str: ...
 
 
+def fit_size(width: int, height: int, max_side: int) -> tuple[int, int]:
+    """``(width, height)`` keeping the aspect ratio, the longest side at most ``max_side``."""
+    scale = min(1.0, max_side / max(width, height))
+    return max(1, round(width * scale)), max(1, round(height * scale))
+
+
 class FrameStore:
     """Per-device WebP store with simple LRU pruning.
 
@@ -80,8 +86,7 @@ class FrameStore:
         import PIL.Image
 
         height, width = frame.shape[:2]
-        scale = min(1.0, self._max_side / max(width, height))
-        out_w, out_h = max(1, round(width * scale)), max(1, round(height * scale))
+        out_w, out_h = fit_size(width, height, self._max_side)
         ts = int(time.time() * 1000)
         name = f"{self._serial}_{step:02d}_{seq:06d}_{out_w}x{out_h}_{tag}_{ts}.webp"
         target = self._dir / name
@@ -89,7 +94,7 @@ class FrameStore:
         rgb = np.ascontiguousarray(frame[:, :, ::-1])  # BGR -> RGB for PIL
         tmp = target.with_suffix(".tmp")
         image = PIL.Image.fromarray(rgb)
-        if scale < 1.0:
+        if (out_w, out_h) != (width, height):
             image = image.resize((out_w, out_h), PIL.Image.Resampling.LANCZOS)
         image.save(tmp, format="WEBP", quality=self._quality)
         tmp.replace(target)  # atomic on the same filesystem
@@ -130,10 +135,9 @@ def shrink_frame(frame: np.ndarray, max_side: int = DETECT_MAX_SIDE) -> np.ndarr
     import cv2
 
     height, width = frame.shape[:2]
-    scale = min(1.0, max_side / max(width, height))
-    if scale == 1.0:
+    size = fit_size(width, height, max_side)
+    if size == (width, height):
         return frame
-    size = (max(1, round(width * scale)), max(1, round(height * scale)))
     return cv2.resize(frame, size, interpolation=cv2.INTER_AREA)
 
 
@@ -261,12 +265,8 @@ class ObserveTask(_PickingTask):
         self._changes = 0
         self._black_streak = 0
 
-    def observe_from(self, seq: int) -> None:
-        """Set the baseline from inside ``run`` (sample it before acting)."""
-        self._after_seq = seq
-
     def on_frame(self, seq: int, frame: np.ndarray) -> None:
-        if self.done() or (self._after_seq is not None and seq < self._after_seq):
+        if self._before_baseline(seq):
             return
         if not self._seen_baseline:
             self._seen_baseline = True
@@ -320,7 +320,7 @@ class SettleProbeTask(ScrcpyTask):
         self._last_change = time.monotonic()
 
     def on_frame(self, seq: int, frame: np.ndarray) -> None:
-        if self.done() or (self._after_seq is not None and seq < self._after_seq):
+        if self._before_baseline(seq):
             return
         if self._detector.feed(shrink_frame(frame)):
             self._last_change = time.monotonic()

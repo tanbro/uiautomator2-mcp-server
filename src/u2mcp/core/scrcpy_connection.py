@@ -624,6 +624,11 @@ class _VideoChannel:
         return last
 
 
+def _join_details(*parts: str) -> str:
+    """Join the non-empty ``parts`` with a space: how notes accumulate in ``TaskResult.detail``."""
+    return " ".join(filter(None, parts))
+
+
 # --- connection -----------------------------------------------------------------
 
 
@@ -799,11 +804,10 @@ class ScrcpyConnection:
         try:
             extra = task.finalize()
         except Exception as e:  # noqa: BLE001 - the task is already done; report the loss instead
-            extra = {"detail": " ".join(filter(None, (task.result().detail, f"finalize failed: {type(e).__name__}: {e}")))}
-        result = task.result()
+            extra = {"detail": _join_details(task.result().detail, f"finalize failed: {type(e).__name__}: {e}")}
         if task.replay_truncated:
-            extra = {**extra, "detail": " ".join(filter(None, (result.detail, "replay_truncated")))}
-        return replace(result, **extra) if extra else result
+            extra = {**extra, "detail": _join_details(extra.get("detail", task.result().detail), "replay_truncated")}
+        return replace(task.result(), **extra) if extra else task.result()
 
     # -- provisioning --------------------------------------------------------
 
@@ -993,7 +997,9 @@ class _JobPort:
 
     def baseline(self) -> int:
         channel = self._connection._video_channel
-        return channel.seq() if channel is not None else 0
+        if channel is None:
+            raise ScrcpyError(f"scrcpy connection for {self._connection._serial!r} has no video channel")
+        return channel.seq()
 
     def video_size(self) -> tuple[int, int]:
         return self._connection.video_size()

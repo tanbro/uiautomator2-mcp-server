@@ -838,6 +838,18 @@ class TestRunTask:
         result = await make_connection(mocker).run_task(Final())
         assert result.status == "completed" and "finalize failed: OSError: disk full" in result.detail
 
+    async def test_a_failed_finalize_and_a_truncated_replay_are_both_reported(self, mocker: Any) -> None:
+        class Final(ScrcpyTask):
+            def __init__(self) -> None:
+                super().__init__(after_seq=1)
+                self._note_replay_truncated()
+
+            def finalize(self) -> dict[str, Any]:
+                raise OSError("disk full")
+
+        result = await make_connection(mocker).run_task(Final())
+        assert result.detail == "finalize failed: OSError: disk full replay_truncated"
+
     async def test_a_connection_that_is_not_alive_refuses_the_task(self, mocker: Any) -> None:
         connection = make_connection(mocker)
         connection.close()
@@ -876,6 +888,14 @@ class TestJobPort:
         video.frame = None
         video.seq_no = 0
         assert _JobPort(make_connection(mocker, video=video)).latest_frame() is None
+
+    def test_baseline_refuses_a_connection_without_a_video_channel(self, mocker: Any) -> None:
+        from u2mcp.core.scrcpy_connection import _JobPort
+
+        connection = make_connection(mocker)
+        connection._video_channel = None
+        with pytest.raises(ScrcpyError, match="no video channel"):
+            _JobPort(connection).baseline()
 
     def test_a_failed_send_invalidates_the_connection(self, mocker: Any) -> None:
         from u2mcp.core.scrcpy_connection import _JobPort
