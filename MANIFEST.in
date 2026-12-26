@@ -9,6 +9,7 @@ prune .claude
 prune assets
 prune skills
 prune docs
+prune tools
 prune src/u2mcp/assets
 
 global-exclude .gitignore .DS_Store

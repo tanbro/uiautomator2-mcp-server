@@ -727,6 +727,10 @@ You: Scroll down
 Claude: [Uses swipe to scroll down]
 ```
 
+## Contributing
+
+Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) for the development setup, coding standards, and release process, and follow the [Code of Conduct](CODE_OF_CONDUCT.md). Design decisions and implementation plans are recorded under [`docs/`](docs/README.md).
+
 ## License
 
 Apache-2.0

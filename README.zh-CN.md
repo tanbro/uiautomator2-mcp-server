@@ -797,6 +797,10 @@ Claude: [使用 click 点击搜索栏，然后使用 send_text 输入"cats"]
 Claude: [使用 swipe 向下滚动]
 ```
 
+## 贡献
+
+欢迎参与贡献。开发环境搭建、编码规范和发布流程请阅读 [CONTRIBUTING.md](CONTRIBUTING.md)，并遵守[行为准则](CODE_OF_CONDUCT.md)。设计决策与开发规划记录在 [`docs/`](docs/README.md) 下。
+
 ## 许可证
 
 Apache-2.0

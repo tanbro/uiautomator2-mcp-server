@@ -38,3 +38,15 @@ repos:
     rev: v1.5.0
     hooks:
       - id: ty
+
+  # Validates ADR / spec front matter (docs/adr/README.md, docs/specs/README.md).
+  # Always scans every record, since cross-references span files.
+  - repo: local
+    hooks:
+      - id: check-design-docs
+        name: check design docs (ADR / spec front matter)
+        entry: python tools/check_design_docs.py
+        language: python
+        additional_dependencies: [pyyaml]
+        files: ^(docs/adr/|docs/specs/).*\.md$
+        pass_filenames: false

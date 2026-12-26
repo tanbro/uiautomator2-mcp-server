@@ -4,11 +4,7 @@ Thank you for your interest in contributing to uiautomator2-mcp-server! This doc
 
 ## Code of Conduct
 
-This project adheres to a code of conduct that all contributors are expected to follow:
-- Be respectful and inclusive
-- Provide constructive feedback
-- Focus on what is best for the community
-- Show empathy towards other community members
+Participating in this project means following the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Getting Started
 
@@ -38,6 +34,8 @@ This project adheres to a code of conduct that all contributors are expected to 
    uv sync --dev
    ```
 
+   The project is managed entirely with uv: never use `pip` directly, run tools through `uv run` / `uvx`, and add or remove dependencies with `uv add` / `uv remove` (do not hand-edit `pyproject.toml` dependencies; commit the resulting `uv.lock` change).
+
 3. **Activate the virtual environment:**
    ```bash
    # Linux/macOS
@@ -49,7 +47,7 @@ This project adheres to a code of conduct that all contributors are expected to 
 
 4. **Install pre-commit hooks (highly recommended):**
    ```bash
-   pre-commit install
+   uvx pre-commit install
    ```
 
    This will automatically run linters and formatters before each commit.
@@ -90,25 +88,24 @@ We use pytest markers to categorize tests:
 - `slow` - Slow running tests
 - `device` - Tests that require actual Android device
 
+### Testing Rules (Mandatory)
+
+- **Use pytest exclusively. Never import stdlib `unittest` anywhere in the project — this includes `unittest.mock`** (`MagicMock`, `patch`, `TestCase`, etc.).
+- Patch with pytest's built-in `monkeypatch` fixture (`monkeypatch.setattr`) for simple attribute/module patching.
+- For mock objects and `patch`-style auto-restoring patching, use the `pytest-mock` plugin's `mocker` fixture (`mocker.MagicMock()`, `mocker.patch(...)`).
+- Assert with plain `assert` statements; never use `unittest`'s `assertEqual`-style methods.
+
 ### Writing Tests
 
 When adding new features, please include appropriate tests:
 
 1. **Unit Tests:** Mock external dependencies (uiautomator2, adbutils)
    ```python
-   from unittest.mock import AsyncMock, MagicMock, patch
-
-
    @pytest.mark.unit
-   async def test_my_tool(mock_u2_device: MagicMock):
+   async def test_my_tool(mocker):
        # Arrange
-       mock_u2_device.some_method.return_value = "expected"
-
-       # Act
-       result = await my_tool(serial="test-device")
-
-       # Assert
-       assert result == "expected"
+       device = mocker.MagicMock()
+       device.some_method.return_value = "expected"
    ```
 
 2. **Integration Tests:** Test against real device (when applicable)
@@ -121,28 +118,18 @@ When adding new features, please include appropriate tests:
        assert result is not None
    ```
 
-### Code Style
+### Linting, Formatting, and Type Checking
 
-This project uses:
-- **Ruff** for linting and formatting
-- **mypy** for type checking
-- **pre-commit** for automated checks
+Ruff linting and formatting, three type checkers (`ty`, `mypy`, `pyright`), and a set of hygiene hooks are run by pre-commit. CI's `static-check` job runs all of them and must pass before the test matrix starts, so run them locally before pushing:
 
 ```bash
-# Run linter
-ruff check src/
-
-# Auto-fix linting issues
-ruff check --fix src/
-
-# Format code
-ruff format src/
-
-# Type check
-mypy src/
+uvx pre-commit run --all-files   # ruff --fix, ruff-format, ty, and hygiene hooks
+uv run --with mypy mypy          # config in .mypy.ini
+uvx pyright                     # config in pyrightconfig.json
+uv run python tools/check_design_docs.py   # ADR / spec front matter (also a pre-commit hook)
 ```
 
-Pre-commit hooks will automatically run these checks before each commit if you have them installed.
+Configuration lives in `.ruff.toml` (line length 128, import sorting enabled), `.mypy.ini`, `pyrightconfig.json`, and `.pre-commit-config.yaml`. Do not bypass a hook with `# noqa` or a `type: ignore` without a comment explaining why.
 
 ### Project Structure
 
@@ -150,62 +137,178 @@ Pre-commit hooks will automatically run these checks before each commit if you h
 src/u2mcp/
 ├── __init__.py          # Package init, exports version info
 ├── __main__.py          # Entry point for CLI commands
-├── _version.py          # Auto-generated version info (SCM)
+├── version.py           # Auto-generated version info (setuptools-scm) — never edit or commit
 ├── mcp.py               # MCP server factory and configuration
+├── devmgr.py            # Device management, `use_device`
+├── helpers.py           # Renders `u2mcp info` from tool docstrings and schemas
+├── typing.py            # Shared Literal aliases used in tool signatures
 ├── background.py        # Background task management
 ├── health.py            # ADB availability check
-└── tools/
-    ├── __init__.py      # Tools registry
-    ├── device.py        # Device management tools
-    ├── action.py        # Touch/gesture tools
-    ├── app.py           # App management tools
-    ├── clipboard.py     # Clipboard read/write tools
-    ├── element.py       # Element/UI interaction tools
-    ├── misc.py          # Miscellaneous tools
-    └── scrcpy.py        # Screen mirroring (scrcpy integration)
+├── core/                # Scrcpy / vision internals
+└── tools/               # One module per tool category
 
 tests/
 ├── conftest.py          # Pytest configuration and fixtures
 ├── unit/                # Fast unit tests
 └── integration/         # Integration tests requiring real devices
+
+docs/                    # Design records and specs — see docs/README.md
+skills/                  # Agent skills; uiautomator2-mcp is the companion skill
 ```
 
 ## Adding New Tools
 
-To add a new MCP tool:
+1. Create the tool function in the appropriate `src/u2mcp/tools/*.py` module
+2. Decorate with `@mcp.tool("tool_name", tags={"category", "category:subcategory"})`
+3. Use the `use_device(serial)` context manager (from `..devmgr`) for device access
+4. Run CPU-bound operations in `to_thread.run_sync()`
+5. Use the FastMCP context for user feedback: `get_context().info()`
+6. Write the docstring in **Google style** so `u2mcp info` can parse it
+7. Add tests in `tests/unit/` or `tests/integration/`
+8. Update the companion skill ([`skills/uiautomator2-mcp`](skills/uiautomator2-mcp/SKILL.md)), the tool docs in both READMEs, and `CHANGELOG.md`
+9. Run tests, linting, and type checking, then open a pull request
 
-1. **Choose the appropriate module** in `src/u2mcp/tools/` based on functionality
-2. **Create the tool function** with appropriate type hints:
-   ```python
-   from __future__ import annotations
-   from typing import Any
+```python
+from __future__ import annotations
 
-   from u2mcp.mcp import mcp
-   from u2mcp.device import use_device
-   from anyio import to_thread
+from typing import Any
+
+from anyio import to_thread
+
+from ..devmgr import use_device
+from ..mcp import mcp
 
 
-   @mcp.tool("my_tool")
-   async def my_tool(serial: str, param: str) -> dict[str, Any]:
-       """
-       Brief description of what the tool does.
+@mcp.tool("my_tool", tags={"device", "device:info"})
+async def my_tool(serial: str, param: str) -> dict[str, Any]:
+    """Brief one-line description.
 
-       Args:
-           serial: Device serial number
-           param: Description of parameter
+    Longer description if needed (optional).
 
-       Returns:
-           Dictionary with result information
-       """
-       async with use_device(serial) as device:
-           result = await to_thread.run_sync(lambda: device.some_method(param))
-       return {"result": result}
-   ```
+    Args:
+        serial: Android device serial number.
+        param: Description of the parameter.
 
-3. **Add tests** for the new tool in `tests/unit/` or `tests/integration/`
-4. **Update documentation** in [README.md](README.md) if needed
-5. **Run tests and linting** to ensure everything passes
-6. **Commit and create a pull request**
+    Returns:
+        dict[str, Any]: Description of return value structure.
+    """
+    async with use_device(serial) as device:
+        result = await to_thread.run_sync(lambda: device.some_method(param))
+    return {"result": result}
+```
+
+### Tool Tags
+
+All tools carry two tags: a bare category and a `category:subcategory` tag, so a bare category tag selects the whole category:
+
+| Category | Subcategories |
+|----------|---------------|
+| `device` | `manage`, `info`, `capture`, `shell` |
+| `action` | `touch`, `gesture`, `key`, `screen` |
+| `app` | `manage`, `lifecycle`, `info`, `config` |
+| `xpath` | `wait`, `interact`, `query`, `gesture`, `capture` |
+| `gesture` | `edge` |
+| `input` | `text` |
+| `clipboard` | `read`, `write` |
+| `screen` | `mirror`, `record`, `capture` |
+| `system` | `orientation`, `ui`, `toast` |
+| `util` | (bare tag only, for `delay`) |
+
+## Tool Function Design Principles
+
+**Core philosophy: naming, types, and docstrings are for LLM consumption.**
+
+The audience for tool function signatures and documentation is the LLM that calls the tool, not a human developer. Design for LLM understanding.
+
+### 1. Mandatory Type Annotations
+
+All parameters and return values MUST have explicit type annotations.
+
+### 2. Minimize Type Complexity
+
+Keep parameter and return types simple for LLM understanding.
+
+**Avoid:**
+- `Optional[T]` - Use separate required parameters or provide defaults
+- `Dict[str, Any]` - Use specific dataclasses or named tuples
+- `List[T]` - Use fixed-size tuples or separate parameters
+- `Union[T1, T2]` - Use separate functions or overload
+
+**Prefer:**
+- `str`, `int`, `float`, `bool`
+- `tuple[int, int, int, int]` for coordinates
+- Literal types like `Literal["left", "right", "up", "down"]`
+
+A closed value domain used by a tool parameter is a `Literal` alias defined in `src/u2mcp/typing.py` (for example `SwipeDirectionType`), never an inline `Literal[...]` in the signature.
+
+### 3. No Redundant Return Type Annotations
+
+For functions with no meaningful return value, do NOT add `-> None` or include a `Returns:` section.
+
+```python
+# Good
+@mcp.tool("screen_on", tags={"action:screen"})
+async def screen_on(serial: str):
+    """Turn screen on.
+
+    Args:
+        serial: Android device serial number.
+    """
+    ...
+
+
+# Bad - redundant None
+async def screen_on(serial: str) -> None:
+    """Turn screen on.
+
+    Args:
+        serial: Android device serial number.
+
+    Returns:
+        None: Nothing.
+    """
+```
+
+### 4. Google-Style Docstrings with Types in Descriptions
+
+Docstrings MUST use Google Python style format. Include types in parameter descriptions.
+
+```python
+@mcp.tool("click", tags={"action:touch"})
+async def click(serial: str, x: int, y: int) -> bool:
+    """Click at specific coordinates.
+
+    Args:
+        serial: Android device serial number.
+        x: X coordinate in pixels.
+        y: Y coordinate in pixels.
+
+    Returns:
+        bool: True if click successful, False otherwise.
+    """
+```
+
+### 5. No Examples in Tool Docstrings
+
+Do NOT include usage examples in tool function docstrings unless absolutely critical for LLM understanding. Examples bloat the documentation and confuse the LLM.
+
+### 6. Closed Value Domains Come From the Annotation
+
+When a parameter's type already carries its value domain (`Literal[...]`, an enum alias like `SwipeDirectionType`, or a `bool`), do NOT also enumerate those values in the prose description. FastMCP projects the annotation into the schema's `enum`, so listing them again duplicates the information in every tool payload and lets the two copies drift apart — a drifted pair hands the LLM contradictory guidance.
+
+```python
+# Good — domain lives in one place; prose explains what the values MEAN.
+        direction (SwipeDirectionType): Swipe direction.
+
+# Bad — prose restates a domain the schema already carries.
+        direction (str): Swipe direction, one of left, right, up, down.
+```
+
+Three carve-outs:
+
+- **The prose type slot is free.** FastMCP strips the `(type)` prefix when it lifts a docstring parameter into the schema, so naming the alias there (`(SwipeDirectionType)`, not `(str)`) costs zero schema bytes and keeps the source honest about the domain. It is not what the LLM sees either way: `helpers.py` reads the raw docstring for `u2mcp info` (FastMCP drops the `Args:` section from `tool.description`) and renders value domains from the schema's `enum`, so the annotation remains the single source of truth for both audiences.
+- **Return descriptions are not covered.** A `-> str` return has no `enum` counterpart in the schema, so its prose list is the only place the domain appears. Keep it.
+- **Explain semantics, don't list values.** Which value to pick is often non-obvious — `xpath_scroll_to` needs "use `up` for forward scrolling", and that survives trimming. Delete value inventories, keep disambiguation.
 
 ## Pull Request Process
 
@@ -241,11 +344,11 @@ To add a new MCP tool:
 
 Before submitting a PR, ensure:
 - [ ] All tests pass (`pytest`)
-- [ ] Code is formatted (`ruff format`)
-- [ ] No linting errors (`ruff check`)
-- [ ] Type checking passes (`mypy`)
+- [ ] Pre-commit hooks pass (`uvx pre-commit run --all-files`)
+- [ ] Type checking passes (`mypy`, `pyright`)
 - [ ] New features include tests
-- [ ] Documentation is updated (if needed)
+- [ ] Documentation is updated (if needed), including the companion skill for tool changes
+- [ ] Affected ADRs / specs are updated (see [docs/README.md](docs/README.md#keeping-docs-in-sync))
 - [ ] Commit messages follow conventional commit format
 
 ## Release Process
@@ -258,6 +361,12 @@ Releases are managed by the maintainers through GitHub releases:
    - Runs all tests
    - Builds the package
    - Publishes to PyPI
+
+The CI and release pipelines are defined in `.github/workflows/`:
+
+- `ci.yml` runs on pushes and PRs to `main`, but only for changes under `.github/**`, `src/**`, `tests/**`, `pyproject.toml`, and `uv.lock` — documentation-only pushes skip CI by design.
+- `release.yml` runs on every tag push, validates the tag, runs the same quality gates as CI (`quality-gates.yml`), then publishes to PyPI and builds the standalone executables.
+- Do not rename or move `release.yml`: the PyPI trusted publisher is bound to that filename.
 
 Please don't create tags yourself unless you're a maintainer.
 
@@ -279,7 +388,7 @@ If you need help:
 
 ## License
 
-By contributing to this project, you agree that your contributions will be licensed under the [GPL-3.0-or-later](LICENSE) license.
+By contributing to this project, you agree that your contributions will be licensed under the [Apache-2.0](LICENSE) license.
 
 ## Style Guidelines
 
@@ -288,8 +397,9 @@ By contributing to this project, you agree that your contributions will be licen
 - Use Python 3.11+ syntax
 - All function signatures must include type hints
 - Use `from __future__ import annotations` for deferred evaluation
-- Use `typing_extensions` for compatibility with Python < 3.12
+- Use `typing_extensions` for typing backports needed on Python < 3.13 (it is only declared as a dependency there)
 - Follow PEP 8 style guide (enforced by ruff)
+- Keep code compatible with Python 3.11–3.15 on Windows, macOS, and Linux (the CI matrix); guard platform-specific calls
 
 ### Documentation
 
@@ -308,6 +418,15 @@ By contributing to this project, you agree that your contributions will be licen
 - Use `async/await` for all I/O operations
 - Use `to_thread.run_sync()` for CPU-bound operations
 - Use `use_device()` context manager for device access
+
+### Design Records (ADRs) and Specs
+
+Design knowledge lives under [`docs/`](docs/README.md):
+
+- A decision that is hard to reverse and surprising without context is recorded as an **ADR** (`docs/adr/`). ADRs are immutable once accepted; a changed decision is a new ADR.
+- Work spanning several PRs gets a **spec** (`docs/specs/`) — the plan, the delivery order, and a change log. Specs are kept after completion as the record of how the change landed.
+
+Numbering, status values, the YAML front matter fields, and when to write each are defined in [`docs/adr/README.md`](docs/adr/README.md) and [`docs/specs/README.md`](docs/specs/README.md). The table of which document to update for which kind of change is in [`docs/README.md`](docs/README.md#keeping-docs-in-sync).
 
 ## Building Standalone Executables
 
