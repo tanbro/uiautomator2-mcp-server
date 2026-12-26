@@ -17,3 +17,7 @@ OrientationType = Literal["natural", "left", "right", "upsidedown"]
 
 # Image formats for capture tools (also valid as PIL save format and data URL subtype).
 ImageFormatType = Literal["jpeg", "png"]
+
+# outcome of a finished scrcpy job (TaskResult.status is completed / cancelled / failed)
+TaskStatusType = Literal["completed", "cancelled", "failed"]
+TaskOutcomeType = Literal["changed", "no_change", "settled", "blocked_secure_screen", "captured", "done"]

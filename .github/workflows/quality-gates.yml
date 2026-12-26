@@ -30,8 +30,10 @@ jobs:
           path: ~/.cache/pre-commit
           key: pre-commit-${{ hashFiles('.pre-commit-config.yaml') }}
 
+      # `--extra vision` installs the optional scrcpy/vision dependencies (PyAV etc.)
+      # so static analysis (ty/pyright/mypy) can resolve the `u2mcp.core.scrcpy_*` imports.
       - name: Sync project environment
-        run: uv sync --dev
+        run: uv sync --dev --extra vision
 
       - name: Run pre-commit on all files
         run: uvx pre-commit run --all-files
@@ -80,8 +82,13 @@ jobs:
           enable-cache: true
           cache-dependency-glob: "uv.lock"
 
+      - name: Sync project environment
+        # The scrcpy unit tests need the `vision` extra. PyAV ships no cp315 wheels yet, so on
+        # Python 3.15 the extra is left out and those tests skip themselves (see tests/conftest.py).
+        run: uv sync --frozen --group test ${{ matrix.python-version != '3.15' && '--extra vision' || '' }}
+
       - name: Run tests
-        run: uv run --frozen --group test pytest --cov=src/u2mcp --cov-branch --cov-report=term-missing --cov-report=xml
+        run: uv run --frozen --no-sync --group test pytest --cov=src/u2mcp --cov-branch --cov-report=term-missing --cov-report=xml
 
       - name: Upload coverage to Codecov
         if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.11'

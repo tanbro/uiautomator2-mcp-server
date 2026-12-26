@@ -31,8 +31,10 @@ Participating in this project means following the [Code of Conduct](CODE_OF_COND
    powershell -c "irm https://astral.sh/uv/install.ps1 | iex"  # Windows
 
    # Install dependencies using uv
-   uv sync --dev
+   uv sync --dev --extra vision
    ```
+
+   The `vision` extra is optional at runtime, but the scrcpy unit tests need it: without it they are not collected. PyAV has no wheels for Python 3.15 yet, so on 3.15 run the suite without the extra.
 
    The project is managed entirely with uv: never use `pip` directly, run tools through `uv run` / `uvx`, and add or remove dependencies with `uv add` / `uv remove` (do not hand-edit `pyproject.toml` dependencies; commit the resulting `uv.lock` change).
 

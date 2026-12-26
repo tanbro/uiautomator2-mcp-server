@@ -487,3 +487,6 @@ apm.yml
 apm.yaml
 apm.lock.*
 apm_modules/
+
+# scrcpy-server binary asset (fetched via scripts/fetch_scrcpy_server.py)
+src/u2mcp/assets/scrcpy-server-*
