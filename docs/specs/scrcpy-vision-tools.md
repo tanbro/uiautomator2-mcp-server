@@ -75,7 +75,6 @@ status: completed | outcome: changed | res: 1080x2400 | changes: 2
 - 不修改/删除任何现有工具；`tools/scrcpy.py` 保持原样
 - 不做 hybrid controller，不在 scrcpy 上实现滑动 / 文本输入
 - 不做音频、录屏、给人看的连续视频流、/ui 面板（另立 spec）
-- 不处理设备旋转（连接不断，画面信箱化；见 ADR）
 - 不写死性能指标，以可复现的端到端耗时验证
 
 ## 变更记录

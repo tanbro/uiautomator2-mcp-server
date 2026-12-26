@@ -178,12 +178,9 @@ decision because the code depends on each one.
   jar is pushed on every start.
 - The connect deadline covers the handshake only. The receive loop has no
   deadline; applying one kills a quiet connection when it expires.
-- The video dimensions are fixed for the life of the connection. When the
-  device rotates, the connection stays up and frames keep arriving, with
-  the rotated content letterboxed inside the original frame. Touch
-  coordinates remain correct. This version does not rebuild on rotation.
 - The stream runs at the device's native resolution (`max_size=0`), so that
-  coordinates an agent reads off a frame match what it injects.
+  coordinates an agent reads off a frame match what it injects. The video
+  dimensions are those of the connection's start.
 
 ## Considered options
 
@@ -218,8 +215,6 @@ decision because the code depends on each one.
   types and one active job per device; the base class should guarantee
   exactly the invariant that is easy to get wrong (first-wins completion)
   and leave the rest to the concrete type.
-- **Rebuilding the connection on rotation.** Rejected for this version:
-  rotation is rare in turn-based use and the connection stays correct.
 - **Skipping decoding while idle** (drop payloads until the next keyframe).
   Deferred until a measured decode duty cycle justifies the resync logic.
 
@@ -242,8 +237,6 @@ decision because the code depends on each one.
   stream outrun the decoder and makes a 1.5 s window observe only the first
   quarter second. On a frame shrunk to 320 px it costs a few milliseconds,
   so detection and the black-screen check run on the shrunk frame.
-- A rotated device yields letterboxed frames until the connection is
-  reopened. That is accepted for this version.
 - `on_message` only matters inside a job window. There is no connection-level
   subscription to device messages.
 - New capabilities that fit the channel mix (video, control, device
