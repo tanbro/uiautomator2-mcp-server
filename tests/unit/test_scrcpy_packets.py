@@ -289,7 +289,8 @@ class TestScidIsolation:
 
         connection._spawn_server()
         cmd = adb.open_shell.call_args[0][0]
-        assert "scid=305441741" in cmd  # 0x1234ABCD
+        # the server parses scid with Integer.parseInt(value, 16): hex on the wire
+        assert "scid=1234abcd" in cmd
         assert "audio=false" in cmd  # audio channel reserved but off by default
 
         video, control = connection._open_channels()

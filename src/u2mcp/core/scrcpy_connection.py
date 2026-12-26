@@ -124,16 +124,12 @@ class ScrcpyError(RuntimeError):
 
 
 def _ensure_server_jar(adb: adbutils.AdbDevice) -> None:
-    """Push the server jar only if the device doesn't already have it.
+    """Push the server jar to the device.
 
-    Existence on the device is trusted because (a) ``REMOTE_JAR_PATH`` embeds
-    the version, (b) the jar content is pinned by the fetch script's sha256,
-    and (c) the ``u2mcp/`` namespace never collides with desktop scrcpy.
-    Do NOT replace the on-device stat with a process-local "already pushed"
-    flag: it lies after a device reboot/swap or manual cleanup.
+    Always pushed: with ``cleanup=true`` the server deletes its own jar on
+    exit (verified on an Android 16 emulator), so nothing can be cached on
+    the device side. The push is ~90 KB over USB/adb transport.
     """
-    if adb.sync.exists(REMOTE_JAR_PATH):
-        return
     # as_file yields the real path for filesystem layouts and cleans up any temp extraction (zipped resources) on exit;
     # the push must therefore happen inside the context.
     package = version.__package__
@@ -668,7 +664,8 @@ class ScrcpyConnection:
             raise ScrcpyError("PyAV is required for the scrcpy video channel.") from e
 
         # --- provisioning: one-shot, bounded adb transport ops (to_thread) ---
-        self._scid = random.getrandbits(32)
+        # the server parses scid with signed Integer.parseInt(…, 16): hex, and < 2^31
+        self._scid = random.getrandbits(31)
         await to_thread.run_sync(_ensure_server_jar, self._adb)
         await to_thread.run_sync(self._spawn_server)
 
@@ -703,10 +700,10 @@ class ScrcpyConnection:
                     if error is not None:
                         raise ScrcpyError(error)
                     await anyio.sleep(0.005)
-                # control socket also sends a dummy byte under tunnel_forward + send_dummy_byte
-                control_sock.setblocking(False)
-                if await recv_exact(control_sock, 1) != b"\x00":
-                    raise ScrcpyError(f"scrcpy control handshake failed on device {self._serial!r}")
+                # send_dummy_byte only applies to the video socket (server→client,
+                # consumed by the channel handshake); the control socket carries
+                # no dummy in either direction (verified against scrcpy-server v3.1)
+                control_sock.setblocking(True)
             if scope.cancelled_caught:
                 raise TimeoutError("scrcpy handshake timed out")
         except (ScrcpyError, TimeoutError) as e:
@@ -748,7 +745,7 @@ class ScrcpyConnection:
     def _spawn_server(self) -> None:
         options = [
             "log_level=warn",
-            f"scid={self._scid}",
+            f"scid={self._scid:x}",  # the server parses scid as hex
             f"max_size={self._max_size}",
             f"max_fps={self._max_fps}",
             f"video_bit_rate={self._video_bit_rate}",
