@@ -7,8 +7,24 @@ stdlib unittest (including unittest.mock) must not be imported anywhere.
 
 from __future__ import annotations
 
+from importlib.util import find_spec
+
 import pytest
 from pytest_mock import MockerFixture
+
+
+def _importable(module: str) -> bool:
+    try:
+        return find_spec(module) is not None
+    except ImportError:  # present but broken
+        return False
+
+
+# The scrcpy tests exercise the optional `vision` extra; without it they are not collected,
+# so the rest of the suite still runs (CI leaves the extra out where PyAV has no wheel).
+collect_ignore_glob: list[str] = []
+if not _importable("numpy"):
+    collect_ignore_glob += ["unit/test_scrcpy_*.py", "integration/test_scrcpy_*.py"]
 
 # Initialize mcp at module import time, before any test modules are imported
 # This ensures @mcp.tool() decorators in tool modules work during test collection
