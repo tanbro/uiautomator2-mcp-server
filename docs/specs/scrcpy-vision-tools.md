@@ -4,7 +4,7 @@ status: active
 created: 2026-12-24
 updated: 2026-12-26
 issues: [34]
-adrs: [1, 2]
+adrs: [1]
 superseded-by: null
 ---
 
@@ -37,7 +37,7 @@ CI 与打包：static-check job 以 `uv sync --dev --extra vision` 安装可选�
 
 ### core/scrcpy_connection.py — ScrcpyConnection
 
-> 决策依据见 ADR-0001（`docs/adr/0001-scrcpy-video-channel-owns-a-dedicated-blocking-thread.md`）；本节是其落地细节。
+> 运行模型的决策依据见 ADR-0001（`docs/adr/0001-scrcpy-connection-runtime-model.md`）。本节与它不一致处以 ADR 为准，待本 spec 瘦身时对齐。
 
 单设备双通道管理，每 serial 至多一个实例（按 serial 注册表 + 每 serial 一把 `anyio.Lock`，registry 用 threading.Lock 只护字典、绝不横跨建连）。公共 API 为 async（AnyIO）。**按通道分界，不按线程分界**：
 
@@ -215,3 +215,4 @@ status: settled | changed: true | res: 540x1200 | coord: 0-1000
 
 - 2026-12-24：创建本 spec，按 PR 1–4 划分交付。
 - 2026-12-26：原 PR #35（PR 1）与 #36（PR 2）合并为单一 PR #36，分支 `feat/scrcpy-worker` rebase 到 `main`；PR 1、PR 2 的内容随 #36 一起交付。
+- 2026-12-26：ADR-0001 与 ADR-0002 合并为一份运行模型 ADR（`docs/adr/0001-scrcpy-connection-runtime-model.md`），按在模拟器上核实的协议事实重写；原 ADR-0002 的修复改为随 #36 实现。
