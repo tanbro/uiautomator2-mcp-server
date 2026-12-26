@@ -66,7 +66,7 @@ status: completed | outcome: changed | res: 1080x2400 | changes: 2
 
 | PR | 内容 | 验收 | 状态 |
 |---|---|---|---|
-| #36 | 运行模型（ADR-0001）：`ScrcpyConnection`、两个通道线程、任务基类与三个视觉任务、剪贴板任务、回放缓冲；`device` 标记的集成测试 | 单测全绿；`pytest tests/integration -m device` 在模拟器上通过（建连、收帧、按键后观察到变化、外部动作回放、剪贴板往返、存活超过建连截止时间） | in progress |
+| #36 | 运行模型（ADR-0001）：`ScrcpyConnection`、两个通道线程、任务基类与三个视觉任务、剪贴板任务、回放缓冲；`device` 标记的集成测试 | 单测全绿；`pytest tests/integration -m device` 在模拟器上通过（建连、收帧、按键后观察到变化、外部动作回放、剪贴板往返、存活超过建连截止时间） | merged |
 | 下一个 | `tools/vision_tools.py` + tag 注册 + 单测 + `skills/uiautomator2-mcp` 增补 + 两个 README + CHANGELOG | 宏工具在模拟器/真机闭环 | open |
 | 可选 | u2 懒加载改造（`devmgr.py` 顶层 import 移入 `try_connect`） | 全量单测通过 | open |
 
@@ -82,3 +82,4 @@ status: completed | outcome: changed | res: 1080x2400 | changes: 2
 - 2026-12-24：创建本 spec，按 PR 1–4 划分交付。
 - 2026-12-26：原 PR #35（PR 1）与 #36（PR 2）合并为单一 PR #36，分支 `feat/scrcpy-worker` rebase 到 `main`；PR 1、PR 2 的内容随 #36 一起交付。
 - 2026-12-26：ADR-0001 与 ADR-0002 合并为一份运行模型 ADR，按在模拟器上核实的协议事实重写。本 spec 随之瘦身：设计内容移交 ADR，只保留范围、工具契约和交付计划。范围调整：复杂手势与文本输入不做，剪贴板沿用现有工具；窗口改为时间驱动，新增回放缓冲与 `device` 集成测试。
+- 2026-12-26：#36 以 squash 合入 `main`。合入前按代码评审修正：回放截断的边界、剪贴板回复可能先于任务挂载而被丢弃（新增 `on_attached` 钩子）、动作阶段断连改为抛错；`close_all_connections` 接入 server 关闭流程随工具层 PR 一起交付。`device` 测试只在 Android 16 模拟器上验证过。
