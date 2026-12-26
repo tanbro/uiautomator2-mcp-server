@@ -73,7 +73,7 @@ class FakePort:
     def baseline(self) -> int:
         return 7
 
-    def video_size(self) -> tuple[int, int] | None:
+    def video_size(self) -> tuple[int, int]:
         return (1080, 2400)
 
     def latest_frame(self) -> tuple[int, np.ndarray] | None:

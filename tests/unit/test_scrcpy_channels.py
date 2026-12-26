@@ -12,6 +12,7 @@ import socket
 import struct
 import threading
 import time
+from types import SimpleNamespace
 from typing import Any, cast
 
 import numpy as np
@@ -309,6 +310,58 @@ class TestVideoChannel:
             recv_sock.close()
             feed_sock.close()
 
+    def test_a_frame_decoded_during_a_replay_is_dispatched_after_it_in_order(self, video_channel: Any) -> None:
+        recv_sock, feed_sock = pair()
+        try:
+            channel = video_channel(recv_sock)
+            feed(feed_sock, [HANDSHAKE_OK])
+            assert wait_for(channel.is_ready)
+            feed(feed_sock, [FRAME * 2])
+            assert wait_for(lambda: channel.seq() == 2)
+
+            class Slow(Rec):
+                """Stalls inside the first replayed frame, as a slow hook would."""
+
+                def __init__(self) -> None:
+                    super().__init__(after_seq=1)
+                    self.release = threading.Event()
+
+                def on_frame(self, seq: int, frame: np.ndarray) -> None:
+                    super().on_frame(seq, frame)
+                    if seq == 1:
+                        assert self.release.wait(2.0)
+
+            task = Slow()
+            attacher = threading.Thread(target=channel.attach, args=(task,))
+            attacher.start()
+            assert wait_for(lambda: task.seqs == [1])  # the replay is parked on frame 1
+            feed(feed_sock, [FRAME])  # a live frame arrives meanwhile
+            assert wait_for(lambda: channel.seq() == 3)
+            time.sleep(0.05)
+            assert task.seqs == [1]  # it did not jump the queue
+            task.release.set()
+            attacher.join(2.0)
+            assert task.seqs == [1, 2, 3]
+        finally:
+            recv_sock.close()
+            feed_sock.close()
+
+    def test_size_reads_the_latest_frame_dimensions_without_copying_it(self, video_channel: Any) -> None:
+        recv_sock, feed_sock = pair()
+        try:
+            channel = video_channel(recv_sock)
+            feed(feed_sock, [HANDSHAKE_OK])
+            assert wait_for(channel.is_ready)
+            assert channel.size() is None
+
+            # only the shape is read: an array stand-in that has no copy at all
+            with channel._lock:
+                channel._latest_bgr = cast(np.ndarray, SimpleNamespace(shape=(7, 11, 3)))
+            assert channel.size() == (11, 7)
+        finally:
+            recv_sock.close()
+            feed_sock.close()
+
     def test_attach_without_after_seq_replays_nothing(self, video_channel: Any) -> None:
         recv_sock, feed_sock = pair()
         try:
@@ -450,6 +503,38 @@ class TestProvisioning:
         finally:
             connection.close()
 
+    def test_a_failed_start_never_leaves_the_server_running(self, mocker: Any) -> None:
+        import adbutils
+
+        import u2mcp.core.scrcpy_connection as mod
+
+        mocker.patch.object(mod, "_ensure_server_jar")
+        adb = mocker.MagicMock()
+        adb.create_connection.side_effect = adbutils.AdbError("refused")
+        server_shell = mocker.MagicMock()
+        adb.open_shell.return_value = server_shell
+        mocker.patch.object(mod.ScrcpyConnection, "_server_died", new=mocker.AsyncMock(return_value=True))
+        connection = mod.ScrcpyConnection("serial", adb)
+        with pytest.raises(ScrcpyError, match="exited prematurely"):
+            asyncio.run(connection.start())
+        server_shell.close.assert_called_once()  # the adb shell running app_process
+        assert connection._server_proc_conn is None and connection._closed
+
+    def test_a_control_channel_that_dies_during_the_handshake_fails_the_start(self, mocker: Any) -> None:
+        import u2mcp.core.scrcpy_connection as mod
+
+        mocker.patch.object(mod, "_ensure_server_jar")
+        adb = mocker.MagicMock()
+        adb.create_connection.side_effect = [mocker.MagicMock(), mocker.MagicMock()]
+        mocker.patch.object(mod._VideoChannel, "start")
+        mocker.patch.object(mod._VideoChannel, "is_ready", new=lambda self: False)
+        mocker.patch.object(mod._ControlChannel, "start")
+        mocker.patch.object(mod._ControlChannel, "is_running", new=lambda self: False)
+        connection = mod.ScrcpyConnection("serial", adb)
+        with pytest.raises(ScrcpyError, match="control channel stopped during the handshake"):
+            asyncio.run(connection.start())
+        assert not connection.is_alive()  # not handed out as a live connection
+
     def test_channels_use_the_unique_scid_name(self, mocker: Any) -> None:
         import adbutils
 
@@ -533,6 +618,9 @@ class FakeVideo(FakeControl):
         self.attached: list[ScrcpyTask] = []
         self.dispatcher: _Dispatcher | None = None  # set by make_connection, as the real channel owns one
 
+    def size(self) -> tuple[int, int] | None:
+        return None if self.frame is None else (self.frame.shape[1], self.frame.shape[0])
+
     def attach(self, task: ScrcpyTask) -> None:
         self.attached.append(task)
         if self.dispatcher is not None:
@@ -564,7 +652,7 @@ class FakePort:
     def baseline(self) -> int:
         return 7
 
-    def video_size(self) -> tuple[int, int] | None:
+    def video_size(self) -> tuple[int, int]:
         return (1080, 2400)
 
     def latest_frame(self) -> tuple[int, np.ndarray] | None:

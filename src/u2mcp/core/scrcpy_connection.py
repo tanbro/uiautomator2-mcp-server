@@ -452,6 +452,7 @@ class _VideoChannel:
         self._latest_bgr: np.ndarray | None = None
         self._video_meta: _VideoMeta | None = None
         self._ring: deque[tuple[int, np.ndarray]] = deque(maxlen=replay_frames)
+        self._replaying = False  # a replay is dispatching: live frames wait so they cannot overtake it
         self._error: str | None = None  # why the thread stopped, None while running
         self._ready = False  # handshake completed
         self._stop_flag = False  # intentional stop; suppresses error recording
@@ -490,6 +491,14 @@ class _VideoChannel:
         with self._lock:
             return self._frame_seq
 
+    def size(self) -> tuple[int, int] | None:
+        """``(width, height)`` of the latest frame, or None before the first one. Copies nothing."""
+        with self._lock:
+            if self._latest_bgr is None:
+                return None
+            height, width = self._latest_bgr.shape[:2]
+            return width, height
+
     def snapshot(self) -> tuple[int, np.ndarray | None]:
         """Return ``(frame_seq, copy of latest BGR frame or None)``."""
         with self._lock:
@@ -508,22 +517,34 @@ class _VideoChannel:
         Frames at or after ``task.after_seq`` that are still in the replay
         buffer are dispatched first, oldest to newest, so a task submitted
         after an external action still sees everything since its baseline.
+        A frame decoded while the replay runs is dispatched after it, never
+        before a frame that is older.
         """
         if not self.is_running() or self._stop_flag:
-            raise ScrcpyError(f"scrcpy video channel for {self._serial!r} is not running")
+            raise ScrcpyError(f"scrcpy connection for {self._serial!r} is not running")
         self._dispatcher.attach(task)
         after = task.after_seq
         if after is None:
             return
         with self._lock:
+            self._replaying = True
             ring = self._ring
             full = len(ring) == ring.maxlen
             oldest = ring[0][0] if ring else None
             replay = [item for item in ring if item[0] >= after]
-        if full and oldest is not None and oldest > after:  # the baseline frame itself is gone
-            task._note_replay_truncated()
-        for seq, frame in replay:
-            self._dispatcher.dispatch_frame(seq, frame)
+        try:
+            if full and oldest is not None and oldest > after:  # the baseline frame itself is gone
+                task._note_replay_truncated()
+            for seq, frame in replay:
+                self._dispatcher.dispatch_frame(seq, frame)
+            with self._lock:
+                self._replaying = False
+                last = replay[-1][0] if replay else after
+                caught = [item for item in self._ring if item[0] > last]
+            for seq, frame in caught:
+                self._dispatcher.dispatch_frame(seq, frame)
+        finally:
+            self._replaying = False
 
     # -- thread body -------------------------------------------------------------
 
@@ -589,7 +610,9 @@ class _VideoChannel:
                 self._frame_seq += 1
                 seq = self._frame_seq
                 self._ring.append((seq, bgr))
-            self._dispatcher.dispatch_frame(seq, bgr)
+                during_replay = self._replaying
+            if not during_replay:  # a replay in progress dispatches this frame itself, in order
+                self._dispatcher.dispatch_frame(seq, bgr)
 
     def _decode_payload(self, codec: av.CodecContext, payload: bytes) -> np.ndarray | None:
         """Decode one H.264 payload; returns the last frame, or None."""
@@ -671,10 +694,9 @@ class ScrcpyConnection:
         """
         channel = self._video_channel
         if channel is not None:
-            _, frame = channel.snapshot()
-            if frame is not None:
-                height, width = frame.shape[:2]
-                return width, height
+            size = channel.size()
+            if size is not None:
+                return size
             meta = channel.snapshot_meta()
             if meta is not None:
                 return meta.width, meta.height
@@ -698,10 +720,10 @@ class ScrcpyConnection:
         device messages to it for ``task.window`` seconds — replaying the
         frames since ``task.after_seq`` first — then ends the window. A task
         that must receive a reply sends its request in ``on_attached``, which
-        runs once the task is attached. Tasks
-        on one device are serialized; a concurrent caller waits here.
-        ``timeout`` is a hard cap on the whole call and produces a
-        ``cancelled`` result; by default it is the window plus a margin.
+        runs once the task is attached. Tasks on one device are serialized; a
+        concurrent caller waits here. ``timeout`` is a hard cap on the whole
+        call and produces a ``cancelled`` result; by default it is the window
+        plus a margin.
 
         If the connection dies while the task is running, the call raises
         ``ScrcpyError``: an action the task sent may have taken effect, and
@@ -796,9 +818,15 @@ class ScrcpyConnection:
         # the server parses scid with signed Integer.parseInt(…, 16): hex, and < 2^31
         self._scid = random.getrandbits(31)
         await to_thread.run_sync(_ensure_server_jar, self._adb)
-        await to_thread.run_sync(self._spawn_server)
+        try:
+            await to_thread.run_sync(self._spawn_server)
+            await self._connect_channels(deadline_offset=self._connect_timeout)
+        except BaseException:
+            self.close()  # the server was spawned: never leave it running behind a failed start
+            raise
 
-        deadline = time.monotonic() + self._connect_timeout
+    async def _connect_channels(self, deadline_offset: float) -> None:
+        deadline = time.monotonic() + deadline_offset
         last_error: Exception | None = None
         while True:
             remaining = deadline - time.monotonic()
@@ -830,9 +858,14 @@ class ScrcpyConnection:
         try:
             with anyio.move_on_after(max(0.0, deadline - time.monotonic())) as scope:
                 while not channel.is_ready():
-                    error = channel.error()
-                    if error is not None:
-                        raise ScrcpyError(error)
+                    for name, failure in (
+                        ("video channel", channel.error()),
+                        ("control channel", control.error()),
+                    ):
+                        if failure is not None:
+                            raise ScrcpyError(f"{name} stopped during the handshake: {failure}")
+                    if not control.is_running():
+                        raise ScrcpyError("scrcpy control channel stopped during the handshake")
                     await anyio.sleep(0.005)
             if scope.cancelled_caught:
                 raise TimeoutError("scrcpy handshake timed out")
