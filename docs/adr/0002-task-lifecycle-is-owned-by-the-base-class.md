@@ -1,10 +1,23 @@
+---
+adr: 2
+status: proposed
+date: 2026-12-25
+issues: [34]
+specs: [scrcpy-vision-tools]
+supersedes: []
+superseded-by: null
+implementation: []
+---
+
 # The task lifecycle is owned by the base class; observation windows are results, not exceptions
 
-- **Status**: proposed (2026-12-25) — to be implemented in PR 3, after PR #36 merges
-- **Context**: issue #34, follow-up to ADR-0001. A design review of
-  `ScrcpyConnection.run_task` / `ScrcpyTask` (PR 2 shape) surfaced four
-  lifecycle defects and a decoder default worth fixing before the vision
-  tool layer (PR 3) wires into them.
+## Context
+
+**Context**: issue #34, follow-up to ADR-0001. A design review of
+`ScrcpyConnection.run_task` / `ScrcpyTask` (PR 2 shape) surfaced four
+lifecycle defects and a decoder default worth fixing before the vision
+tool layer (PR 3) wires into them. To be implemented in PR 3, after PR #36
+merges.
 
 ## Problem
 

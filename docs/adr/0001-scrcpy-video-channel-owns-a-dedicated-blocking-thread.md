@@ -1,11 +1,26 @@
+---
+adr: 1
+status: accepted
+date: 2026-12-24
+issues: [34]
+specs: [scrcpy-vision-tools]
+supersedes: []
+superseded-by: null
+implementation:
+  - src/u2mcp/core/scrcpy_connection.py
+  - src/u2mcp/core/scrcpy_tasks.py
+---
+
 # The scrcpy video channel owns a dedicated blocking thread; the control channel stays async
 
-- **Status**: accepted (2026-12-24)
-- **Context**: issue #34 — fast vision + streaming control for turn-based MCP agents
-- **Supersedes**: the initial design where the video reader was an async task
-  (spawned into the background task group, per-payload `to_thread.run_sync`
-  decode) — that shape is still what ships in PR #35; this ADR records the
-  converged replacement, to be implemented in PR 2.
+## Context
+
+**Context**: issue #34 — fast vision + streaming control for turn-based MCP agents
+
+**Supersedes**: the initial design where the video reader was an async task
+(spawned into the background task group, per-payload `to_thread.run_sync`
+decode) — that shape landed as the first increment of PR #36; this ADR
+records the converged replacement.
 
 ## Decision
 

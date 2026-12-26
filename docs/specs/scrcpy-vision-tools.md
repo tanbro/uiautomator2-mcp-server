@@ -1,7 +1,14 @@
-# Spec: 基于 scrcpy 双通道的视觉宏工具（vision 工具组）
+---
+spec: scrcpy-vision-tools
+status: active
+created: 2026-12-24
+updated: 2026-12-26
+issues: [34]
+adrs: [1, 2]
+superseded-by: null
+---
 
-> 来源：issue #34（面向通用 Agent 的极速视觉与流式控制内核重构）。
-> 本文档是实施规划；全部 PR 合入后可删除本文件。
+# Spec: 基于 scrcpy 双通道的视觉宏工具（vision 工具组）
 
 ## 定位与边界
 
@@ -189,12 +196,12 @@ status: settled | changed: true | res: 540x1200 | coord: 0-1000
 
 ## PR 划分（每个 PR 独立可合、可回滚）
 
-| PR | 内容 | 验收 |
-|---|---|---|
-| #1 | `ScrcpyConnection`：双通道建连、守护线程解码、`_frame_seq`、control 封包纯函数 + 逐字节单测、断连恢复；server jar 资产 + spec/MANIFEST | 断网/拔线后可重建；封包单测全绿 |
-| #2 | Connection/Task 层（见"Connection / Task 分层"节）：`ScrcpyTask` 抽象（含 run(ctx) 控制相与 TaskContext）+ `ObserveTask`/`ScreenshotTask` 视觉任务（PySceneDetect 场景检测、黑屏熔断、WebP 落盘、LRU）+ 门面 `run_task()`；`vision` optional extra（+scenedetect） | 长时间运行无内存/磁盘泄漏（`slow` 标记测试）；解码基准（`slow`）；task 同步测试面全绿 |
-| #3 | `tools/vision_tools.py` 宏工具 + tag 注册 + 单测 + `skills/android-ui-test/SKILL.md` 增补回合制窗口策略章节 | 宏工具在真机闭环（`device` 标记集成测试） |
-| #4（可选） | u2 懒加载改造（`devmgr.py` 顶层 import 移入 `try_connect`），减小不装 u2 场景的启动开销 | 全量单测通过 |
+| PR | 内容 | 验收 | 状态 |
+|---|---|---|---|
+| #1 | `ScrcpyConnection`：双通道建连、守护线程解码、`_frame_seq`、control 封包纯函数 + 逐字节单测、断连恢复；server jar 资产 + spec/MANIFEST | 断网/拔线后可重建；封包单测全绿 | in progress（随 PR #36） |
+| #2 | Connection/Task 层（见"Connection / Task 分层"节）：`ScrcpyTask` 抽象（含 run(ctx) 控制相与 TaskContext）+ `ObserveTask`/`ScreenshotTask` 视觉任务（PySceneDetect 场景检测、黑屏熔断、WebP 落盘、LRU）+ 门面 `run_task()`；`vision` optional extra（+scenedetect） | 长时间运行无内存/磁盘泄漏（`slow` 标记测试）；解码基准（`slow`）；task 同步测试面全绿 | in progress（随 PR #36） |
+| #3 | `tools/vision_tools.py` 宏工具 + tag 注册 + 单测 + `skills/android-ui-test/SKILL.md` 增补回合制窗口策略章节 | 宏工具在真机闭环（`device` 标记集成测试） | open |
+| #4（可选） | u2 懒加载改造（`devmgr.py` 顶层 import 移入 `try_connect`），减小不装 u2 场景的启动开销 | 全量单测通过 | open |
 
 ## 明确不做（本版）
 
@@ -203,3 +210,8 @@ status: settled | changed: true | res: 540x1200 | coord: 0-1000
 - 不做图像拼图/宫格、多设备九宫格
 - 不写死性能指标，以可复现端到端耗时验证
 - 不实现 /ui 面板与 websocket 流（另立 spec）
+
+## 变更记录
+
+- 2026-12-24：创建本 spec，按 PR 1–4 划分交付。
+- 2026-12-26：原 PR #35（PR 1）与 #36（PR 2）合并为单一 PR #36，分支 `feat/scrcpy-worker` rebase 到 `main`；PR 1、PR 2 的内容随 #36 一起交付。
