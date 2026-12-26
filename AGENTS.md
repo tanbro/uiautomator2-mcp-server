@@ -17,6 +17,7 @@ CI runs the static checks first and the tests only if they pass, so use the same
 | change the shape of `core/`, the scrcpy connection, or the tool surface | [docs/adr/](docs/adr/README.md) — the active decisions |
 | pick up multi-PR work | [docs/specs/](docs/specs/README.md) — the plan and its delivery status |
 | add or change a tool | the companion skill, `skills/uiautomator2-mcp/SKILL.md` |
+| create a branch or open a PR | [Branching Model](CONTRIBUTING.md#branching-model) — PRs target `main`; `develop` is used only inside a release window, for next-release work; do not stack PRs on other feature branches |
 
 ## Keeping Docs in Sync
 

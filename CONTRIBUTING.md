@@ -310,6 +310,14 @@ Three carve-outs:
 - **Return descriptions are not covered.** A `-> str` return has no `enum` counterpart in the schema, so its prose list is the only place the domain appears. Keep it.
 - **Explain semantics, don't list values.** Which value to pick is often non-obvious — `xpath_scroll_to` needs "use `up` for forward scrolling", and that survives trimming. Delete value inventories, keep disambiguation.
 
+## Branching Model
+
+- **Feature branches and pull requests are the primary path.** Branch from `main`, open a PR against `main`, and delete the branch once the PR is merged. New features go to `main` like everything else.
+- **`develop` exists only for a release window.** When a release is being prepared — `main` is kept stable and takes only release-related fixes — while work for the next release has to continue, that work is based on `develop` and PRs for it target `develop`. Once the release is out, `develop` is merged back into `main` and goes idle.
+- **Outside a release window `develop` is not used.** Do not base work on it and do not open PRs against it; it should sit at or behind `main`.
+- **There is no standing `develop` → `main` promotion.** `develop` feeds `main` only when a release window closes.
+- **One feature, one branch.** Stacked branches (a PR whose base is another feature branch) are avoided: if a feature reworks an earlier one, consolidate them into a single branch rebased on `main` rather than keeping a chain.
+
 ## Pull Request Process
 
 1. **Create a new branch** from `main`:
